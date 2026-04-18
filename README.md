@@ -1,29 +1,41 @@
-# TabNet FraudDetector
+# TabNet FraudDetector + TabDDPM Synthetic Data Pipeline
 
-A healthcare fraud detection system built on [TabNet](https://github.com/dreamquark-ai/tabnet), with per-prediction explainability via SHAP and LIME, and an append-only blockchain audit log that records every inference.
+A healthcare fraud detection system built on TabNet, enhanced with **TabDDPM synthetic data generation**, per-prediction explainability via SHAP and LIME, and an append-only blockchain audit log that records every inference.
 
 ---
 
 ## Overview
 
-Medical billing fraud is difficult to detect because fraudulent and legitimate claims can look nearly identical on the surface. This project addresses that by combining a high-accuracy deep learning classifier with two explainability frameworks and a tamper-evident audit trail — so every prediction can be inspected, challenged, and verified.
+Medical billing fraud is difficult to detect because fraudulent and legitimate claims can look nearly identical. This project strengthens detection by combining:
+
+* A TabNet deep learning classifier
+* A TabDDPM diffusion model to generate high-quality synthetic tabular data
+* SHAP and LIME explainability
+* A tamper-evident blockchain audit trail
 
 ```
-CSV Data  →  TabNet Classifier  →  Prediction + Confidence
-                                          ↓
-                              SHAP values + LIME explanation
-                                          ↓
-                                  Blockchain Block (SHA-256 linked)
+Real CSV Data
+      ↓
+TabDDPM Synthetic Generator (data augmentation)
+      ↓
+Augmented Training Dataset
+      ↓
+TabNet Classifier → Prediction + Confidence
+                              ↓
+                    SHAP values + LIME explanation
+                              ↓
+                      Blockchain Block (SHA-256 linked)
 ```
 
 ---
 
 ## Features
 
-- **TabNet classifier** — attention-based tabular deep learning model with built-in feature selection, trained with SMOTE augmentation and early stopping on AUC
-- **SHAP explanations** — `KernelExplainer` produces per-feature attribution values for every prediction, stored as fraud-class (class 1) SHAP scores
-- **LIME explanations** — `LimeTabularExplainer` generates human-readable condition/weight pairs per instance (e.g. `"Amount Billed > 5000": -0.08`)
-- **Blockchain audit log** — each prediction is sealed into a SHA-256 chained block containing model metadata, inputs, prediction, confidence scores, and both explanation outputs; the chain can be validated and persisted to JSON
+* **TabDDPM synthetic generator** — diffusion-based tabular generator used to augment minority fraud patterns before training
+* **TabNet classifier** — attention-based tabular deep learning model with built-in feature selection
+* **SHAP explanations** — per-feature attribution values for every prediction
+* **LIME explanations** — human-readable rule/weight pairs per instance
+* **Blockchain audit log** — immutable record of model inputs, outputs, and explanations
 
 ---
 
@@ -31,24 +43,47 @@ CSV Data  →  TabNet Classifier  →  Prediction + Confidence
 
 ```
 .
-├── Model.py                          # Core ML classes
-│   ├── DataLoader                    # CSV ingestion and validation
-│   ├── DataSplitter                  # Stratified train/valid/test split
-│   ├── FeatureEncoder                # Label encoding + missing value handling
-│   ├── FraudDetector                 # TabNet wrapper (train, evaluate, predict)
-│   ├── ModelExplainer                # SHAP and LIME plotting utilities
-│   └── FraudPipeline                 # Original standalone orchestrator
+├── Model.py
+│   ├── DataLoader
+│   ├── DataSplitter
+│   ├── FeatureEncoder
+│   ├── FraudDetector              # TabNet wrapper
+│   ├── ModelExplainer            # SHAP + LIME
+│   └── FraudPipeline
 │
-├── Simualated_Blockchain.py          # Blockchain layer
-│   ├── ModelMetadata                 # Block section: model name, version, features
-│   ├── PredictionRecord              # Block section: class, label, confidence, inputs
-│   ├── SHAPRecord                    # Block section: base value + per-feature SHAP
-│   ├── LIMERecord                    # Block section: intercept + condition weights
-│   ├── Block                         # SHA-256 hashed, linked record
-│   └── FraudBlockchain               # Append-only chain with save/load/validate
+├── SyntheticGenerator.py         # NEW: TabDDPM wrapper class
+│   └── TabDDPMSynthesizer       # fit() and sample() synthetic data
 │
-└── fraud_pipeline_with_blockchain.py # Integrated pipeline
-    └── BlockchainFraudPipeline       # Single class: train → explain → log
+├── Simualated_Blockchain.py
+│   ├── Block
+│   └── FraudBlockchain
+│
+└── Fruad_Detection_Pipeline.py
+    └── BlockchainFraudPipeline   # train → explain → log
+```
+
+---
+
+## TabDDPM Synthetic Data Pipeline
+
+Before training TabNet, the pipeline augments the dataset using **TabDDPM** from Synthyverse.
+
+### Why TabDDPM?
+
+Fraud cases are rare and difficult to model. TabDDPM learns the joint distribution of the dataset and generates **realistic synthetic fraud samples**, improving model generalisation without naive oversampling.
+
+### Synthetic generation flow
+
+```
+Original Dataset
+      ↓
+TabDDPMSynthesizer.fit(real_data)
+      ↓
+TabDDPMSynthesizer.sample(n)
+      ↓
+Concatenate with real data
+      ↓
+Train TabNet on augmented dataset
 ```
 
 ---
@@ -58,84 +93,107 @@ CSV Data  →  TabNet Classifier  →  Prediction + Confidence
 ### Install dependencies
 
 ```bash
-pip install pytorch-tabnet shap lime scikit-learn pandas numpy torch
+pip install pytorch-tabnet shap lime scikit-learn pandas numpy torch synthyverse
 ```
 
-### Run the integrated pipeline
+---
+
+### Step 1 — Generate synthetic data
+
+```python
+from SyntheticGenerator import TabDDPMSynthesizer
+import pandas as pd
+
+# ── Load dataset ─────────────────────────────────────────────────────────
+    df = pd.read_csv("cleaned_datatset_balanced.csv")
+    print(f"Loaded {len(df):,} rows  |  columns: {df.columns.tolist()}\n")
+
+    # ── Initialise generator ─────────────────────────────────────────────────
+    generator = SyntheticGenerator(
+        epochs=1000,
+        scheduler="cosine",
+        random_state=42,
+    )
+    print(generator)
+
+    # ── Fit ──────────────────────────────────────────────────────────────────
+    generator.fit(df)
+
+    # ── Generate ─────────────────────────────────────────────────────────────
+    X_syn = generator.generate(1000)
+    print(f"\nGenerated {len(X_syn):,} synthetic rows.")
+    print(X_syn.head())
+```
+
+---
+
+### Step 2 — Run the integrated blockchain pipeline
 
 ```python
 from fraud_pipeline_with_blockchain import BlockchainFraudPipeline
 
 pipeline = BlockchainFraudPipeline(
-    csv_path="cleaned_datatset_balanced_balanced.csv",
+    dataframe=augmented_df,
     target_column="FRAUD_TYPE",
     model_name="TabNet-FraudDetector",
-    version="1.0.0",
-    shap_background_n=100,   # rows used as SHAP background; more = slower but more accurate
+    version="2.0.0",
 )
 
-chain = pipeline.run(
-    n_explain=50,            # number of test instances to log into the chain
-    num_lime_features=7,     # LIME features per explanation
-)
+chain = pipeline.run(n_explain=50, num_lime_features=7)
 
-chain.print_chain()          # print all blocks with SHAP/LIME summaries
-chain.save("audit_log.json") # persist to disk
-```
-
-### Verify chain integrity
-
-```python
-from Simualated_Blockchain import FraudBlockchain
-
-chain = FraudBlockchain.load("audit_log.json")
-print(chain.is_chain_valid())  # True
+chain.save("audit_log.json")
 ```
 
 ---
 
-## What Each Block Contains
+## What Each Blockchain Block Contains
 
-| Field | Description |
-|---|---|
-| `metadata.model_name` | Model identifier, e.g. `"TabNet-FraudDetector"` |
-| `metadata.version` | Semantic version string |
-| `metadata.features` | Ordered list of input feature names |
-| `prediction.predicted_class` | `0` = No Fraud, `1` = Fraud |
-| `prediction.confidence_scores` | `{"No Fraud": 0.15, "Fraud": 0.85}` |
-| `prediction.input_values` | Feature name → encoded value for this instance |
-| `shap.shap_values` | Feature → SHAP attribution (fraud class) |
-| `shap.top_features` | Features ranked by `|SHAP value|` |
-| `lime.intercept` | LIME model intercept for fraud class |
-| `lime.lime_contributions` | List of `{condition, weight}` pairs |
-| `previous_hash` | SHA-256 of the preceding block |
-| `hash` | SHA-256 of this block's full payload |
+| Field                          | Description                 |
+| ------------------------------ | --------------------------- |
+| `metadata.model_name`          | `"TabNet-FraudDetector"`    |
+| `metadata.version`             | Version string              |
+| `metadata.features`            | Ordered input feature list  |
+| `prediction.predicted_class`   | Fraud / Not Fraud           |
+| `prediction.confidence_scores` | Output of `predict_proba()` |
+| `prediction.input_values`      | Encoded feature values      |
+| `shap.shap_values`             | Feature attributions        |
+| `lime.lime_contributions`      | Condition/weight pairs      |
+| `previous_hash`                | Previous block hash         |
+| `hash`                         | Current block hash          |
 
 ---
 
-## Dataset
+## Dataset Features
 
-The model was trained on a balanced healthcare billing dataset with the following features:
-
-| Feature | Type |
-|---|---|
-| `AGE` | Numeric |
-| `GENDER` | Categorical |
-| `DATE OF ENCOUNTER` | Date |
-| `DATE OF DISCHARGE` | Date |
-| `Amount Billed` | Numeric |
-| `DIAGNOSIS` | Categorical |
-| `FRAUD_TYPE` | Target (0 = legitimate, 1 = fraud) |
+| Feature             | Type        |
+| ------------------- | ----------- |
+| `AGE`               | Numeric     |
+| `GENDER`            | Categorical |
+| `DATE OF ENCOUNTER` | Date        |
+| `DATE OF DISCHARGE` | Date        |
+| `Amount Billed`     | Numeric     |
+| `DIAGNOSIS`         | Categorical |
+| `FRAUD_TYPE`        | Target      |
 
 ---
 
 ## Dependencies
 
-| Package | Purpose |
-|---|---|
-| `pytorch-tabnet` | TabNet classifier |
-| `shap` | SHAP KernelExplainer |
-| `lime` | LIME tabular explainer |
-| `scikit-learn` | Preprocessing, metrics, train/test split |
-| `torch` | TabNet backend |
-| `pandas` / `numpy` | Data handling |
+| Package            | Purpose                     |
+| ------------------ | --------------------------- |
+| `pytorch-tabnet`   | TabNet classifier           |
+| `synthyverse`      | TabDDPM synthetic generator |
+| `shap`             | Explainability              |
+| `lime`             | Explainability              |
+| `torch`            | Backend                     |
+| `pandas` / `numpy` | Data handling               |
+
+---
+
+## Key Insight
+
+This system does **not** rely only on a classifier.
+
+It creates a **closed, auditable ML lifecycle**:
+
+> Synthetic data → Model training → Explainable prediction → Immutable audit trail.
