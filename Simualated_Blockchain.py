@@ -48,7 +48,8 @@ class ModelMetadata:
     version: str
     features: list[str]          # ordered feature names
     n_features: int
-    target_classes: list[str] = field(default_factory=lambda: ["No Fraud", "Fraud"])
+    target_classes: list[str] = field(
+        default_factory=lambda: ["No Fraud", "Fraud"])
 
 
 @dataclass
@@ -56,7 +57,8 @@ class PredictionRecord:
     """Raw output of model.predict() and model.predict_proba()."""
     predicted_class: int
     predicted_label: str
-    confidence_scores: dict[str, float]   # e.g. {"No Fraud": 0.12, "Fraud": 0.88}
+    # e.g. {"No Fraud": 0.12, "Fraud": 0.88}
+    confidence_scores: dict[str, float]
     input_values: dict[str, Any]          # feature_name -> raw value
 
 
@@ -65,8 +67,10 @@ class SHAPRecord:
     """SHAP explanation for a single instance."""
     available: bool
     base_value: float | None = None
-    shap_values: dict[str, float] = field(default_factory=dict)   # feature -> SHAP value
-    top_features: list[dict] = field(default_factory=list)         # sorted by |SHAP|
+    shap_values: dict[str, float] = field(
+        default_factory=dict)   # feature -> SHAP value
+    top_features: list[dict] = field(
+        default_factory=list)         # sorted by |SHAP|
 
 
 @dataclass
@@ -74,7 +78,8 @@ class LIMERecord:
     """LIME explanation for a single instance."""
     available: bool
     intercept: float | None = None
-    lime_contributions: list[dict] = field(default_factory=list)   # [{feature, weight, condition}]
+    lime_contributions: list[dict] = field(
+        default_factory=list)   # [{feature, weight, condition}]
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +99,8 @@ class Block:
     prediction  : PredictionRecord
     shap        : SHAPRecord
     lime        : LIMERecord
+    model_feature_importance: pre-computed feature importance scores (e.g. from TabNet's built-in method)
+    instance_feature_importance: pre-computed feature importance scores for this specific instance (e.g. from TabNet's built-in method)
     previous_hash: SHA-256 of the preceding block (genesis = "0" * 64)
     hash        : SHA-256 of this block's contents
     """
@@ -103,8 +110,11 @@ class Block:
     prediction: PredictionRecord
     shap: SHAPRecord
     lime: LIMERecord
+    # Optional pre-computed feature importance scores
     previous_hash: str
     hash: str = field(default="", init=False)
+    model_feature_importance: np.ndarray | None = None
+    instance_feature_importance: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         self.hash = self._compute_hash()
@@ -122,6 +132,8 @@ class Block:
             "prediction": asdict(self.prediction),
             "shap": asdict(self.shap),
             "lime": asdict(self.lime),
+            "model_feature_importance": self.model_feature_importance,
+            "instance_feature_importance": self.instance_feature_importance,
             "previous_hash": self.previous_hash,
         }
         raw = json.dumps(payload, sort_keys=True, default=_json_safe)
@@ -149,6 +161,8 @@ class Block:
             prediction=PredictionRecord(**d["prediction"]),
             shap=SHAPRecord(**d["shap"]),
             lime=LIMERecord(**d["lime"]),
+            model_feature_importance=d["model_feature_importance"],
+            instance_feature_importance=d["instance_feature_importance"],
             previous_hash=d["previous_hash"],
         )
         # Restore stored hash (do not recompute — lets integrity check catch tampering)
@@ -170,10 +184,18 @@ class Block:
         ]
         if self.shap.available and self.shap.top_features:
             top = self.shap.top_features[:3]
-            lines.append(f"│  SHAP top-3: { [(t['feature'], round(t['shap_value'], 4)) for t in top] }")
+            lines.append(
+                f"│  SHAP top-3: {[(t['feature'], round(t['shap_value'], 4)) for t in top]}")
         if self.lime.available and self.lime.lime_contributions:
             top_lime = self.lime.lime_contributions[:3]
-            lines.append(f"│  LIME top-3: { [(t['condition'], round(t['weight'], 4)) for t in top_lime] }")
+            lines.append(
+                f"│  LIME top-3: {[(t['condition'], round(t['weight'], 4)) for t in top_lime]}")
+        if self.model_feature_importance is not None:
+            lines.append(
+                f"│  ModelFeatImp: {self.model_feature_importance[:3].tolist()} …")
+        if self.instance_feature_importance is not None:
+            lines.append(
+                f"│  InstanceFeatImp: {self.instance_feature_importance[:3].tolist()} …")
         lines.append(f"│  Hash    : {self.hash[:16]}…")
         lines.append(f"└─ PrevHash: {self.previous_hash[:16]}…")
         return "\n".join(lines)
@@ -213,8 +235,12 @@ class FraudBlockchain:
         features: list[str],
         detector,                           # FraudDetector instance
         shap_values: np.ndarray | None = None,
-        shap_explainer=None,                # shap.KernelExplainer (for base_value)
+        # shap.KernelExplainer (for base_value)
+        shap_explainer=None,
         lime_explainer=None,                # lime.lime_tabular.LimeTabularExplainer
+        # Optional pre-computed feature importance scores
+        model_feature_importance: np.ndarray | None = None,
+        instance_feature_importance: np.ndarray | None = None,
         num_lime_features: int = 7,
     ) -> Block:
         """
@@ -248,6 +274,12 @@ class FraudBlockchain:
             row, detector, lime_explainer, num_lime_features
         )
 
+        # --- Model Feature Importance ---
+        model_feature_importance_record = model_feature_importance if model_feature_importance is not None else None
+
+        # --- Instance Feature Importance ---
+        instance_feature_importance_record = instance_feature_importance if instance_feature_importance is not None else None
+
         # --- block ---
         block = Block(
             index=len(self._chain),
@@ -256,6 +288,8 @@ class FraudBlockchain:
             prediction=prediction,
             shap=shap_record,
             lime=lime_record,
+            model_feature_importance=model_feature_importance_record,
+            instance_feature_importance=instance_feature_importance_record,
             previous_hash=self._last_hash(),
         )
         self._chain.append(block)
@@ -273,7 +307,8 @@ class FraudBlockchain:
                 return False
             expected_prev = self.GENESIS_HASH if i == 0 else self._chain[i - 1].hash
             if block.previous_hash != expected_prev:
-                print(f"  [chain] Block #{i} previous_hash broken — chain tampered!")
+                print(
+                    f"  [chain] Block #{i} previous_hash broken — chain tampered!")
                 return False
         return True
 
@@ -285,8 +320,10 @@ class FraudBlockchain:
 
     def print_chain(self) -> None:
         print(f"\n{'═' * 60}")
-        print(f"  Blockchain: {self.model_name} v{self.version}  ({len(self)} blocks)")
-        print(f"  Integrity : {'✓ VALID' if self.is_chain_valid() else '✗ INVALID'}")
+        print(
+            f"  Blockchain: {self.model_name} v{self.version}  ({len(self)} blocks)")
+        print(
+            f"  Integrity : {'✓ VALID' if self.is_chain_valid() else '✗ INVALID'}")
         print(f"{'═' * 60}")
         for block in self._chain:
             print(block.summary())
@@ -316,7 +353,8 @@ class FraudBlockchain:
         chain._chain = [Block.from_dict(d) for d in data["chain"]]
         valid = chain.is_chain_valid()
         status = "✓ VALID" if valid else "✗ INVALID"
-        print(f"  [chain] Loaded {len(chain)} blocks from {filepath} — {status}")
+        print(
+            f"  [chain] Loaded {len(chain)} blocks from {filepath} — {status}")
         return chain
 
     # ------------------------------------------------------------------
@@ -347,8 +385,10 @@ class FraudBlockchain:
         return PredictionRecord(
             predicted_class=pred_class,
             predicted_label=class_names[pred_class],
-            confidence_scores={name: float(p) for name, p in zip(class_names, proba)},
-            input_values={f: _json_safe(v) for f, v in zip(features, instance)},
+            confidence_scores={name: float(p)
+                               for name, p in zip(class_names, proba)},
+            input_values={f: _json_safe(v)
+                          for f, v in zip(features, instance)},
         )
 
     def _build_shap(
@@ -380,7 +420,8 @@ class FraudBlockchain:
         if shap_explainer is not None:
             try:
                 bv = shap_explainer.expected_value
-                base_value = float(bv[1]) if hasattr(bv, "__len__") else float(bv)
+                base_value = float(bv[1]) if hasattr(
+                    bv, "__len__") else float(bv)
             except Exception:
                 pass
 
@@ -421,10 +462,16 @@ class FraudBlockchain:
             print(f"  [lime] Explanation failed: {exc}")
             return LIMERecord(available=False)
 
+    # def build_model_feature_importance(self, model_feature_importance: np.ndarray | None) -> np.ndarray | None:
+    #     """Helper to build the model feature importance record."""
+    #     if model_feature_importance is not None:
+    #         return np.array(model_feature_importance)
+    #     return None
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _json_safe(obj):
     """Convert numpy / non-serialisable types for JSON."""

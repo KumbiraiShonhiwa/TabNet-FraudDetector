@@ -1,5 +1,5 @@
 """
-synthetic_generator.py
+TabDDPM_Synthetic_Data_Generator.py
 =======================
 Wraps the Synthyverse TabDDPMGenerator for the cleaned healthcare fraud
 dataset:
@@ -562,7 +562,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(message)s")
 
     # ── Load dataset ─────────────────────────────────────────────────────────
-    df = pd.read_csv("cleaned_datatset_balanced.csv")
+    df = pd.read_csv("dataset.csv")
     print(f"Loaded {len(df):,} rows  |  columns: {df.columns.tolist()}\n")
 
     # ── Initialise generator ─────────────────────────────────────────────────

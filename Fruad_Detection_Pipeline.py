@@ -81,6 +81,7 @@ class BlockchainFraudPipeline:
         self._features: list[str] | None = None
         self._shap_explainer: shap.KernelExplainer | None = None
         self._lime_explainer: LimeTabularExplainer | None = None
+        self.model_feature_importance: np.ndarray | None = None
 
     # -----------------------------------------------------------------------
     # Public entry point
@@ -138,7 +139,7 @@ class BlockchainFraudPipeline:
         df = splitter.split(df)
         train_idx = DataSplitter.get_indices(df, "train")
         valid_idx = DataSplitter.get_indices(df, "valid")
-        test_idx  = DataSplitter.get_indices(df, "test")
+        test_idx = DataSplitter.get_indices(df, "test")
 
         # Encode
         encoder = FeatureEncoder(
@@ -148,7 +149,8 @@ class BlockchainFraudPipeline:
         df = encoder.fit_transform(df, train_idx)
 
         self._features = encoder.get_feature_list(df)
-        self._cat_idxs, self._cat_dims = encoder.get_tabnet_cat_params(self._features)
+        self._cat_idxs, self._cat_dims = encoder.get_tabnet_cat_params(
+            self._features)
 
         def split_arrays(idx: np.ndarray):
             X = df[self._features].values[idx]
@@ -157,9 +159,10 @@ class BlockchainFraudPipeline:
 
         x_train, y_train = split_arrays(train_idx)
         x_valid, y_valid = split_arrays(valid_idx)
-        x_test,  y_test  = split_arrays(test_idx)
+        x_test,  y_test = split_arrays(test_idx)
 
-        print(f"  Splits — train: {len(x_train)}, valid: {len(x_valid)}, test: {len(x_test)}")
+        print(
+            f"  Splits — train: {len(x_train)}, valid: {len(x_valid)}, test: {len(x_test)}")
         print(f"  Features ({len(self._features)}): {self._features}")
         return x_train, y_train, x_valid, y_valid, x_test, y_test
 
@@ -181,7 +184,8 @@ class BlockchainFraudPipeline:
         )
         self._detector.fit(x_train, y_train, x_valid, y_valid, use_sparse=True)
 
-        valid_auc = self._detector.evaluate(x_valid, y_valid, split_name="valid")
+        valid_auc = self._detector.evaluate(
+            x_valid, y_valid, split_name="valid")
         print(f"  Validation AUC: {valid_auc:.4f}")
 
     # -----------------------------------------------------------------------
@@ -196,13 +200,15 @@ class BlockchainFraudPipeline:
         Both explainers are stored as instance attributes and reused for
         every block logged in step 4.
         """
-        background = shap.sample(x_train, self.shap_background_n, random_state=0)
+        background = shap.sample(
+            x_train, self.shap_background_n, random_state=0)
 
         self._shap_explainer = shap.KernelExplainer(
             self._detector.predict_proba,
             background,
         )
-        print(f"  SHAP: KernelExplainer ready (background n={self.shap_background_n})")
+        print(
+            f"  SHAP: KernelExplainer ready (background n={self.shap_background_n})")
 
         self._lime_explainer = LimeTabularExplainer(
             x_train,
@@ -212,6 +218,14 @@ class BlockchainFraudPipeline:
             mode="classification",
         )
         print("  LIME: LimeTabularExplainer ready")
+
+    def compute_model_feature_importance(self) -> None:
+        """Compute and store model feature importance using TabNet's built-in method."""
+        if self._detector is None:
+            raise ValueError(
+                "Model must be trained before computing feature importance.")
+        self.model_feature_importance = self._detector.compute_feature_importance()
+        print("  Model feature importance computed and stored in pipeline.")
 
     # -----------------------------------------------------------------------
     # Step 4 — Log predictions to the blockchain
@@ -228,18 +242,24 @@ class BlockchainFraudPipeline:
           b. Compute LIME explanation     (_explain_lime)
           c. Append a block to the chain  (FraudBlockchain.add_prediction_block)
         """
+        self.compute_model_feature_importance(
+        )  # Compute model feature importance once before the loop
         for i, instance in enumerate(instances):
             shap_values = self._explain_shap(instance)
-            lime_exp    = self._explain_lime(instance, num_lime_features)
+            lime_exp = self._explain_lime(instance, num_lime_features)
+            instance_importance = self._explain_instance_feature_importance(
+                instance)
 
             self.chain.add_prediction_block(
-                instance       = instance,
-                features       = self._features,
-                detector       = self._detector,
-                shap_values    = shap_values,
-                shap_explainer = self._shap_explainer,
-                lime_explainer = None,          # we pass the resolved record directly below
-                num_lime_features = num_lime_features,
+                instance=instance,
+                features=self._features,
+                detector=self._detector,
+                shap_values=shap_values,
+                shap_explainer=self._shap_explainer,
+                lime_explainer=None,          # we pass the resolved record directly below
+                model_feature_importance=self.model_feature_importance,
+                instance_feature_importance=instance_importance,
+                num_lime_features=num_lime_features,
             )
 
             # Overwrite the LIME record that add_prediction_block left empty
@@ -268,7 +288,8 @@ class BlockchainFraudPipeline:
         sv = np.array(sv)
         # Normalise to (1, n_features, n_classes)
         if sv.ndim == 2:
-            sv = sv[np.newaxis, ...]          # (n_features, n_classes) → add batch dim
+            # (n_features, n_classes) → add batch dim
+            sv = sv[np.newaxis, ...]
         return sv
 
     def _explain_lime(
@@ -302,6 +323,18 @@ class BlockchainFraudPipeline:
         except Exception as exc:
             print(f"  [lime] Instance explanation failed: {exc}")
             return LIMERecord(available=False)
+
+    def _explain_instance_feature_importance(self, x_test: np.ndarray) -> dict[str, float] | None:
+        """
+        Return a dictionary of feature importance scores for the given instance,
+        using the pre-computed global feature importance from the model.
+
+        This is a simplified example of how one might include model-level
+        feature importance in the blockchain record. In a real implementation,
+        you might want to compute local feature importance specific to the instance
+        (e.g., using SHAP values) rather than using global importance scores.
+        """
+        return self._detector.explain_with_tabnet_importance(x_test)
 
 
 # ---------------------------------------------------------------------------

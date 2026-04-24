@@ -171,6 +171,7 @@ class FeatureEncoder:
             col for col in df.columns
             if col not in self.unused_columns + [self.target_column]
         ]
+        
 
     def get_tabnet_cat_params(self, features: list[str]) -> tuple[list[int], list[int]]:
         """Return (cat_idxs, cat_dims) aligned to the given feature list."""
@@ -234,6 +235,7 @@ class FraudDetector:
             weights=1,
             drop_last=False,
             augmentations=self.augmentation,
+            compute_importance=True,
         )
 
     def verify_reproducibility(
@@ -298,10 +300,41 @@ class FraudDetector:
 
     def predict_proba(self, x: np.ndarray) -> np.ndarray:
         return self.model.predict_proba(x)
+    
+    # ------------------------------------------------------------------
+    # Intrinsic feature importance (TabNet's built-in)
+    # ------------------------------------------------------------------
+    
+    def compute_feature_importance(self) -> np.ndarray:
+        """Compute and return feature importance scores using TabNet's built-in method."""
+        importance = self.model.feature_importances_
+        print("Feature importance computed.")
+        print("  [importance] Sample scores:", importance)
+        return importance
+    
+    def plot_feature_importance(self, feature_names: list[str], importance_scores: np.ndarray) -> None:
+        """Plot feature importance scores as a bar chart."""
+        plt.figure(figsize=(10, 6))
+        plt.barh(feature_names, importance_scores)
+        plt.xlabel("Importance Score")
+        plt.title("TabNet Feature Importance")
+        plt.gca().invert_yaxis()  # Highest importance at the top
+        plt.show()
+        
+    def compute_and_plot_importance(self, feature_names: list[str]) -> None:
+        """Convenience method to compute and plot feature importance."""
+        importance_scores = self.compute_feature_importance()
+        self.plot_feature_importance(feature_names, importance_scores)
+    
+    def explain_with_tabnet_importance(self, x_test:np.ndarray) -> None:
+        explainations,masks = self.model.explain(x_test.reshape(1, -1))
+        print("TabNet intrinsic feature importance for the instance:", explainations)
+        return explainations
 
     # ------------------------------------------------------------------
     # Persistence
     # ------------------------------------------------------------------
+    
 
     def save(self, path: str) -> str:
         """Save model weights; returns the resolved filepath."""
@@ -477,6 +510,7 @@ class FraudPipeline:
         )
         df = encoder.fit_transform(df, train_idx)
         features = encoder.get_feature_list(df)
+        print(f"  [features] Using {len(features)} features: {features}")
         cat_idxs, cat_dims = encoder.get_tabnet_cat_params(features)
 
         x_train = df[features].values[train_idx]
