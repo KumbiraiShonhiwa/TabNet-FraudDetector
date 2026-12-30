@@ -1,0 +1,230 @@
+{
+  "csv": "published.csv",
+  "generator": {
+    "epochs": 5000,
+    "n_layers": 3,
+    "hidden_units": 256
+  },
+  "results": [
+    {
+      "split": "cv-0-0",
+      "synthetic_fraud": true,
+      "fraud_rate": 0.012528473804100227,
+      "fraud_cases": 11,
+      "pr_auc": 0.6481744837787748,
+      "roc_auc": 0.9518716577540107,
+      "precision": 0.2222222222222222,
+      "recall": 0.7272727272727273
+    },
+    {
+      "split": "cv-0-1",
+      "synthetic_fraud": true,
+      "fraud_rate": 0.012528473804100227,
+      "fraud_cases": 11,
+      "pr_auc": 0.11320706277986858,
+      "roc_auc": 0.8508965083359548,
+      "precision": 0.12,
+      "recall": 0.2727272727272727
+    },
+    {
+      "split": "cv-0-2",
+      "synthetic_fraud": true,
+      "fraud_rate": 0.012542759407069556,
+      "fraud_cases": 11,
+      "pr_auc": 0.16425474980359556,
+      "roc_auc": 0.8627440688641612,
+      "precision": 0.1875,
+      "recall": 0.2727272727272727
+    },
+    {
+      "split": "cv-0-3",
+      "synthetic_fraud": true,
+      "fraud_rate": 0.012542759407069556,
+      "fraud_cases": 11,
+      "pr_auc": 0.39067642435625904,
+      "roc_auc": 0.9268843166071803,
+      "precision": 0.3888888888888889,
+      "recall": 0.6363636363636364
+    },
+    {
+      "split": "cv-0-4",
+      "synthetic_fraud": true,
+      "fraud_rate": 0.01366742596810934,
+      "fraud_cases": 12,
+      "pr_auc": 0.5851820116519073,
+      "roc_auc": 0.9598729792147807,
+      "precision": 0.8,
+      "recall": 0.3333333333333333
+    },
+    {
+      "split": "cv-1-0",
+      "synthetic_fraud": true,
+      "fraud_rate": 0.012528473804100227,
+      "fraud_cases": 11,
+      "pr_auc": 0.3405580769498451,
+      "roc_auc": 0.934675474467862,
+      "precision": 0.23529411764705882,
+      "recall": 0.36363636363636365
+    },
+    {
+      "split": "cv-1-1",
+      "synthetic_fraud": true,
+      "fraud_rate": 0.012528473804100227,
+      "fraud_cases": 11,
+      "pr_auc": 0.3311806833185835,
+      "roc_auc": 0.90122680088078,
+      "precision": 0.2727272727272727,
+      "recall": 0.2727272727272727
+    },
+    {
+      "split": "cv-1-2",
+      "synthetic_fraud": true,
+      "fraud_rate": 0.012542759407069556,
+      "fraud_cases": 11,
+      "pr_auc": 0.7348786397098193,
+      "roc_auc": 0.9667226537896285,
+      "precision": 0.7272727272727273,
+      "recall": 0.7272727272727273
+    },
+    {
+      "split": "cv-1-3",
+      "synthetic_fraud": true,
+      "fraud_rate": 0.012542759407069556,
+      "fraud_cases": 11,
+      "pr_auc": 0.22049038748246252,
+      "roc_auc": 0.8184967457484777,
+      "precision": 0.15,
+      "recall": 0.5454545454545454
+    },
+    {
+      "split": "cv-1-4",
+      "synthetic_fraud": true,
+      "fraud_rate": 0.01366742596810934,
+      "fraud_cases": 12,
+      "pr_auc": 0.3077641294092258,
+      "roc_auc": 0.9486143187066974,
+      "precision": 0.2127659574468085,
+      "recall": 0.8333333333333334
+    },
+    {
+      "split": "date",
+      "synthetic_fraud": true,
+      "fraud_rate": 0.020851433536055605,
+      "fraud_cases": 24,
+      "pr_auc": 0.2721568735977525,
+      "roc_auc": 0.8169180715764568,
+      "precision": 0.5238095238095238,
+      "recall": 0.4583333333333333
+    },
+    {
+      "split": "cv-0-0",
+      "synthetic_fraud": false,
+      "fraud_rate": 0.012528473804100227,
+      "fraud_cases": 11,
+      "pr_auc": 0.09807709284040844,
+      "roc_auc": 0.6705987207717312,
+      "precision": 0.024509803921568627,
+      "recall": 0.45454545454545453
+    },
+    {
+      "split": "cv-0-1",
+      "synthetic_fraud": false,
+      "fraud_rate": 0.012528473804100227,
+      "fraud_cases": 11,
+      "pr_auc": 0.03423618016167507,
+      "roc_auc": 0.7846282898186012,
+      "precision": 0.031446540880503145,
+      "recall": 0.45454545454545453
+    },
+    {
+      "split": "cv-0-2",
+      "synthetic_fraud": false,
+      "fraud_rate": 0.012542759407069556,
+      "fraud_cases": 11,
+      "pr_auc": 0.027064868811060933,
+      "roc_auc": 0.7383476800335923,
+      "precision": 0.0,
+      "recall": 0.0
+    },
+    {
+      "split": "cv-0-3",
+      "synthetic_fraud": false,
+      "fraud_rate": 0.012542759407069556,
+      "fraud_cases": 11,
+      "pr_auc": 0.07918871936006705,
+      "roc_auc": 0.631954650430401,
+      "precision": 0.03896103896103896,
+      "recall": 0.2727272727272727
+    },
+    {
+      "split": "cv-0-4",
+      "synthetic_fraud": false,
+      "fraud_rate": 0.01366742596810934,
+      "fraud_cases": 12,
+      "pr_auc": 0.15798426569743218,
+      "roc_auc": 0.8377598152424942,
+      "precision": 0.13157894736842105,
+      "recall": 0.4166666666666667
+    },
+    {
+      "split": "cv-1-0",
+      "synthetic_fraud": false,
+      "fraud_rate": 0.012528473804100227,
+      "fraud_cases": 11,
+      "pr_auc": 0.029485598638685717,
+      "roc_auc": 0.5527419523959316,
+      "precision": 0.021505376344086023,
+      "recall": 0.36363636363636365
+    },
+    {
+      "split": "cv-1-1",
+      "synthetic_fraud": false,
+      "fraud_rate": 0.012528473804100227,
+      "fraud_cases": 11,
+      "pr_auc": 0.04481808641132612,
+      "roc_auc": 0.6692356086819754,
+      "precision": 0.04065040650406504,
+      "recall": 0.45454545454545453
+    },
+    {
+      "split": "cv-1-2",
+      "synthetic_fraud": false,
+      "fraud_rate": 0.012542759407069556,
+      "fraud_cases": 11,
+      "pr_auc": 0.2089376083278807,
+      "roc_auc": 0.5658198614318707,
+      "precision": 0.2857142857142857,
+      "recall": 0.18181818181818182
+    },
+    {
+      "split": "cv-1-3",
+      "synthetic_fraud": false,
+      "fraud_rate": 0.012542759407069556,
+      "fraud_cases": 11,
+      "pr_auc": 0.046638408404442055,
+      "roc_auc": 0.6892714675624607,
+      "precision": 0.06818181818181818,
+      "recall": 0.2727272727272727
+    },
+    {
+      "split": "cv-1-4",
+      "synthetic_fraud": false,
+      "fraud_rate": 0.01366742596810934,
+      "fraud_cases": 12,
+      "pr_auc": 0.11040011002158007,
+      "roc_auc": 0.565050038491147,
+      "precision": 0.040268456375838924,
+      "recall": 0.5
+    },
+    {
+      "split": "date",
+      "synthetic_fraud": false,
+      "fraud_rate": 0.020851433536055605,
+      "fraud_cases": 24,
+      "pr_auc": 0.23437684812242032,
+      "roc_auc": 0.7106255545696539,
+      "precision": 0.35294117647058826,
+      "recall": 0.25
+    }
+  ]
+}

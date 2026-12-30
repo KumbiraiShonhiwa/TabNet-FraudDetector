@@ -179,7 +179,7 @@ class SyntheticGenerator:
     scheduler    : Noise schedule — ``"linear"`` or ``"cosine"``. Default
                    ``"cosine"`` (recommended for tabular data).
     random_state : Integer seed for full reproducibility. Default 42.
-    batch_size   : Mini-batch size. Default 256.
+    batch_size   : Rows per training and sampling batch. Default 4096.
     lr           : Optimiser learning rate. Default 1.5e-4.
     weight_decay : L2 regularisation. Default 1e-5.
     n_layers     : Hidden layers in the denoising MLP. Default 5.
@@ -196,7 +196,7 @@ class SyntheticGenerator:
         epochs: int = 5000,
         scheduler: str = "cosine",
         random_state: int = 42,
-        batch_size: int = 256,
+        batch_size: int = 4096,
         lr: float = 1.5e-4,
         weight_decay: float = 1e-5,
         n_layers: int = 5,

@@ -54,6 +54,8 @@ TabNet Classifier → Prediction + Confidence
 │   └── SyntheticGenerator                 # fit(), generate(), evaluate()
 ├── Simualated_Blockchain.py
 │   └── Block, FraudBlockchain
+├── evaluate_model.py                      # Cross-validation and date test
+├── restore_amounts.py                     # Repairs amounts lost in the cleaned file
 ├── make_sample_data.py                    # Made-up claims for trying the code
 └── tests/
 ```
@@ -121,6 +123,14 @@ pipeline = BlockchainFraudPipeline("sample_claims.csv", version="2.0.0")
 chain = pipeline.run(n_explain=50, num_lime_features=7)
 chain.save("audit_log.json")
 ```
+
+### Evaluate it fairly
+
+```bash
+python evaluate_model.py claims.csv
+```
+
+This runs repeated cross-validation and a train-on-past, test-on-later check. See [RESULTS.md](RESULTS.md) for the scores and for problems found in the dataset.
 
 ### Run the tests
 

@@ -32,16 +32,13 @@ from lime.lime_tabular import LimeTabularExplainer
 # Local modules (same package)
 # ---------------------------------------------------------------------------
 from TabNet_Model import (
+    ID_COLUMNS,
     DataLoader,
     DataSplitter,
     FeatureEncoder,
     FraudDetector,
 )
 from Simualated_Blockchain import FraudBlockchain, LIMERecord
-
-# Identifiers are never model inputs. The generator numbers its rows from 1, so
-# an ID would tell the model which rows are synthetic.
-ID_COLUMNS = ["Patient ID"]
 
 
 # ---------------------------------------------------------------------------
@@ -148,13 +145,15 @@ class BlockchainFraudPipeline:
         np.ndarray, np.ndarray,   # x_valid, y_valid
         np.ndarray, np.ndarray,   # x_test,  y_test
     ]:
-        """Load CSV → split → encode → return NumPy arrays for each split."""
+        """Load CSV → split → augment → encode → return NumPy arrays per split."""
         # Load
         df = DataLoader(self.csv_path, self.target_column).load()
 
         # Split
-        splitter = DataSplitter(self.target_column)
-        df = splitter.split(df)
+        return self._prepare_splits(DataSplitter(self.target_column).split(df))
+
+    def _prepare_splits(self, df: pd.DataFrame):
+        """Augment and encode claims that already have a 'Set' column."""
         if self.augment:
             df = self._augment_training_split(df)
         train_idx = DataSplitter.get_indices(df, "train")
