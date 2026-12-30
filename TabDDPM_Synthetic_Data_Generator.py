@@ -171,19 +171,21 @@ class SyntheticGenerator:
 
     Parameters
     ----------
-    Defaults follow Table 1 of the paper, except that Synthyverse gives every
-    hidden layer the same width, so [512, 1024, 1024, 1024, 256] becomes five
-    layers of 1024.
+    The paper's learning rate (1.5e-4) leaves the model undertrained on this few
+    fraud rows: nearly all its samples repeat the lowest and highest real values.
+    The defaults here are Synthyverse's own, which are more realistic but
+    still repeat rows. See RESULTS.md. For the paper's settings use lr=1.5e-4, n_layers=5
+    and hidden_units=1024 (Synthyverse gives every layer the same width).
 
     epochs       : Diffusion training epochs. Default 5000.
     scheduler    : Noise schedule — ``"linear"`` or ``"cosine"``. Default
                    ``"cosine"`` (recommended for tabular data).
     random_state : Integer seed for full reproducibility. Default 42.
     batch_size   : Rows per training and sampling batch. Default 4096.
-    lr           : Optimiser learning rate. Default 1.5e-4.
+    lr           : Optimiser learning rate. Default 2e-3.
     weight_decay : L2 regularisation. Default 1e-5.
-    n_layers     : Hidden layers in the denoising MLP. Default 5.
-    hidden_units : Width of each hidden layer. Default 1024.
+    n_layers     : Hidden layers in the denoising MLP. Default 3.
+    hidden_units : Width of each hidden layer. Default 256.
     """
 
     # QuantileTransformer config (maps numerical columns to N(0,1) before
@@ -197,10 +199,10 @@ class SyntheticGenerator:
         scheduler: str = "cosine",
         random_state: int = 42,
         batch_size: int = 4096,
-        lr: float = 1.5e-4,
+        lr: float = 2e-3,
         weight_decay: float = 1e-5,
-        n_layers: int = 5,
-        hidden_units: int = 1024,
+        n_layers: int = 3,
+        hidden_units: int = 256,
     ) -> None:
         self.epochs       = epochs
         self.scheduler    = scheduler
@@ -217,6 +219,7 @@ class SyntheticGenerator:
         self._le:            Dict[str, LabelEncoder]        = {}  # cat cols
         self._date_ref:      Dict[str, pd.Timestamp]        = {}  # date anchor
         self._decimals:      Dict[str, int]                 = {}  # num cols
+        self._exact:         Dict[str, Dict[float, float]]   = {}  # num cols
         self._n_train_rows:  int                            = 0
         self._fitted:        bool                           = False
 
@@ -469,6 +472,7 @@ class SyntheticGenerator:
                 self._decimals[col] = next(
                     (d for d in range(2) if (known_vals.round(d) == known_vals).all()), 2
                 )
+                self._exact[col] = dict(zip(known_vals.round(self._decimals[col]), known_vals))
             if fit:
                 qt = QuantileTransformer(
                     n_quantiles=min(self._QT_N_QUANTILES, len(df)),
@@ -530,7 +534,10 @@ class SyntheticGenerator:
         # ── Clip to valid ranges, at the precision of the real data ─────────
         # Extra decimals would mark a row as synthetic.
         for col in _NUM_COLS:
-            df[col] = df[col].clip(lower=0).round(self._decimals[col])
+            rounded = df[col].clip(lower=0).round(self._decimals[col])
+            # Some real values have more decimals, such as ages filled with the
+            # mean. Give a synthetic row the exact real value, not a rounded one.
+            df[col] = rounded.map(self._exact[col]).fillna(rounded)
 
         # ── Reconstruct date strings from ordinal ───────────────────────────
         for col in _DATE_COLS:

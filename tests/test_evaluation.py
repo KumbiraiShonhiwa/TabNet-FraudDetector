@@ -1,9 +1,12 @@
 import pandas as pd
 import pytest
 
-from evaluate_model import claim_groups, cross_validation_splits, date_split
+from evaluate_model import (
+    MODELS, OVERSAMPLING, claim_groups, cross_validation_splits, date_split, run_split,
+)
 from make_sample_data import make_claims
 from restore_amounts import restore_amounts
+from synthetic_quality import quality_report
 from TabNet_Model import FeatureEncoder
 
 
@@ -43,3 +46,21 @@ def test_restore_amounts():
     assert restore_amounts(cleaned, raw)["Amount Billed"].tolist() == [5, 9100, 660]
     with pytest.raises(ValueError, match="line up"):
         restore_amounts(cleaned, pd.DataFrame({"AMOUNT": ["1", "2"]}))
+
+
+def test_all_models_run_on_one_split():
+    _, split = next(cross_validation_splits(make_claims(500, fraud_rate=0.1), folds=4, repeats=1))
+    generator = {"epochs": 2, "n_layers": 1, "hidden_units": 16}
+    results, quality = run_split(("cv-0-0", split, MODELS, OVERSAMPLING, generator))
+    assert len(results) == 9
+    assert {r["fraud_cases"] for r in results} == {int(split.loc[split["Set"] == "test", "FRAUD_TYPE"].sum())}
+    assert 0 <= quality["exact_copies"] <= 1
+
+
+def test_quality_report_spots_copies():
+    claims = make_claims(200, fraud_rate=0.5)
+    fraud = claims[claims["FRAUD_TYPE"] == 1]
+    train, test = fraud.iloc[:60], fraud.iloc[60:]
+    copied = quality_report(train, train, test)
+    assert copied["exact_copies"] == 1 and copied["ks"] == 0 and copied["coverage"] == 1
+    assert quality_report(train, test, test)["exact_copies"] == 0

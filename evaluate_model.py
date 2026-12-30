@@ -5,6 +5,9 @@ Every test claim is real. Synthetic fraud is learned from, and added to, the
 training rows of each fold only. Identical claims always stay in the same fold.
 The main score is PR-AUC (average precision), because fraud is about 1% of
 claims; a random model scores about the fraud rate, not 0.5.
+
+TabNet, Random Forest and XGBoost each see the same splits with no oversampling,
+with SMOTE and with TabDDPM. All three use fixed settings; none is tuned.
 """
 
 import argparse
@@ -21,6 +24,8 @@ from sklearn.metrics import average_precision_score, precision_score, recall_sco
 from sklearn.model_selection import StratifiedGroupKFold
 
 TARGET = "FRAUD_TYPE"
+MODELS = ["TabNet", "Random Forest", "XGBoost"]
+OVERSAMPLING = ["none", "SMOTE", "TabDDPM"]
 DATE = "DATE OF ENCOUNTER"
 
 
@@ -70,27 +75,74 @@ def score(y: np.ndarray, proba: np.ndarray) -> dict:
     }
 
 
-def run_split(job: tuple) -> dict:
-    name, df, augment, generator_params = job
+def _fit_predict(model: str, pipeline, arrays: tuple) -> np.ndarray:
+    """Train one model on encoded arrays and return test fraud probabilities."""
+    x_train, y_train, x_valid, y_valid, x_test, _ = arrays
+    if model == "TabNet":
+        pipeline._train(x_train, y_train, x_valid, y_valid)
+        return pipeline._detector.predict_proba(x_test)[:, 1]
+    if model == "Random Forest":
+        from sklearn.ensemble import RandomForestClassifier
+
+        classifier = RandomForestClassifier(500, class_weight="balanced", random_state=0)
+    else:
+        from xgboost import XGBClassifier
+
+        classifier = XGBClassifier(
+            n_estimators=400, learning_rate=0.05, max_depth=6, random_state=0, n_jobs=1,
+            scale_pos_weight=(y_train == 0).sum() / (y_train == 1).sum(),
+        )
+    return classifier.fit(x_train, y_train).predict_proba(x_test)[:, 1]
+
+
+def _smote(pipeline, arrays: tuple) -> tuple:
+    """Balance the training rows with SMOTE for mixed numeric and category columns."""
+    from imblearn.over_sampling import SMOTENC
+
+    x_train, y_train = SMOTENC(pipeline._cat_idxs, random_state=0).fit_resample(*arrays[:2])
+    return (x_train, y_train, *arrays[2:])
+
+
+def run_split(job: tuple) -> tuple[list[dict], dict]:
+    """Score every requested model and oversampling pair on one split."""
+    name, df, models, oversampling, generator_params = job
     import torch
 
     from Fruad_Detection_Pipeline import BlockchainFraudPipeline
+    from synthetic_quality import quality_report
 
-    torch.set_num_threads(1)
     warnings.filterwarnings("ignore")
+    results, quality = [], {}
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        pipeline = BlockchainFraudPipeline("", augment=augment, generator_params=generator_params)
-        x_train, y_train, x_valid, y_valid, x_test, y_test = pipeline._prepare_splits(df)
-        pipeline._train(x_train, y_train, x_valid, y_valid)
-        proba = pipeline._detector.predict_proba(x_test)[:, 1]
-    return {"split": name, "synthetic_fraud": augment, **score(y_test, proba)}
+        for method in oversampling:
+            torch.set_num_threads(1)
+            pipeline = BlockchainFraudPipeline("", augment=False, generator_params=generator_params)
+            data = df
+            if method == "TabDDPM":
+                data = pipeline._augment_training_split(df)
+                fraud = df[df[TARGET] == 1]
+                quality = {"split": name, **quality_report(
+                    fraud[fraud["Set"] == "train"], data.iloc[len(df):], fraud[fraud["Set"] == "test"])}
+            arrays = pipeline._prepare_splits(data)
+            if method == "SMOTE":
+                arrays = _smote(pipeline, arrays)
+            for model in models:
+                # The quality metrics raise this limit; with several workers
+                # that slows training to a crawl.
+                torch.set_num_threads(1)
+                proba = _fit_predict(model, pipeline, arrays)
+                results.append({"split": name, "model": model, "oversampling": method, **score(arrays[-1], proba)})
+    return results, quality
 
 
 def summarise(results: list[dict]) -> pd.DataFrame:
     table = pd.DataFrame(results)
     table["test"] = np.where(table["split"] == "date", "date", "cross-validation")
-    metrics = ["pr_auc", "roc_auc", "precision", "recall"]
-    return table.groupby(["test", "synthetic_fraud"])[metrics].agg(["mean", "min", "max"]).round(3)
+    grouped = table.groupby(["test", "model", "oversampling"])
+    out = grouped[["pr_auc", "roc_auc", "precision", "recall"]].mean()
+    out.insert(1, "pr_auc_min", grouped["pr_auc"].min())
+    out.insert(2, "pr_auc_max", grouped["pr_auc"].max())
+    return out.round(3)
 
 
 def main() -> None:
@@ -101,9 +153,11 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--output", default="evaluation.json")
     parser.add_argument("--generator-epochs", type=int, default=5000)
+    parser.add_argument("--generator-lr", type=float, default=2e-3)
     parser.add_argument("--generator-layers", type=int, default=3)
     parser.add_argument("--generator-units", type=int, default=256)
-    parser.add_argument("--only-augmented", action="store_true")
+    parser.add_argument("--models", nargs="+", choices=MODELS, default=MODELS)
+    parser.add_argument("--oversampling", nargs="+", choices=OVERSAMPLING, default=OVERSAMPLING)
     parser.add_argument("--no-date-test", action="store_true")
     args = parser.parse_args()
 
@@ -115,20 +169,27 @@ def main() -> None:
         splits.append(("date", date_split(df)))
     generator_params = {
         "epochs": args.generator_epochs,
+        "lr": args.generator_lr,
         "n_layers": args.generator_layers,
         "hidden_units": args.generator_units,
     }
-    options = [True] if args.only_augmented else [True, False]
-    jobs = [(name, d, augment, generator_params) for augment in options for name, d in splits]
+    jobs = [(name, d, args.models, args.oversampling, generator_params) for name, d in splits]
 
-    results = []
+    results, quality = [], []
     with ProcessPoolExecutor(args.workers, mp_context=get_context("spawn")) as pool:
-        for result in pool.map(run_split, jobs):
-            results.append(result)
-            print(json.dumps(result), flush=True)
+        for split_results, split_quality in pool.map(run_split, jobs):
+            results += split_results
+            quality += [split_quality] if split_quality else []
+            print(f"{split_results[0]['split']} done ({len(results)} scores)", flush=True)
             with open(args.output, "w") as f:
-                json.dump({"csv": args.csv_path, "generator": generator_params, "results": results}, f, indent=2)
+                json.dump({
+                    "csv": args.csv_path, "generator": generator_params,
+                    "results": results, "synthetic_quality": quality,
+                }, f, indent=2)
     print(summarise(results).to_string())
+    if quality:
+        print("\nSynthetic fraud, mean over splits")
+        print(pd.DataFrame(quality).drop(columns="split").mean().round(3).to_string())
 
 
 if __name__ == "__main__":

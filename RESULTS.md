@@ -8,33 +8,53 @@ These replace the 0.99 scores in the original paper, which were measured on a te
 - Cross-validation uses 5 folds, repeated twice. Identical claims stay in the same fold, and Patient ID is not an input.
 - The date test trains on the earliest 70% of dated claims and tests on the later ones, which hold 24 of the 48 dated fraud cases.
 - PR-AUC is the main score. A random model would score about 0.013 in cross-validation and 0.021 in the date test.
-- Precision and recall use a 0.5 threshold.
+- Precision, recall and ROC-AUC for every split are in `results/`, using a 0.5 threshold.
+- TabNet, Random Forest and XGBoost see the same splits. None of them is tuned, and all three weight or balance the classes.
 
 ## Scores
 
-Cross-validation values are the mean over 10 test folds, with the lowest and highest fold in brackets. The date test is a single run.
+PR-AUC, averaged over 10 cross-validation folds. The best score in each column is in bold.
 
-**Amounts as published**
+| Model | Oversampling | Amounts as published | Amounts restored |
+|---|---|---|---|
+| XGBoost | None | 0.68 | **0.49** |
+| XGBoost | SMOTE | **0.70** | 0.47 |
+| XGBoost | TabDDPM | 0.69 | 0.46 |
+| Random Forest | None | 0.70 | 0.45 |
+| Random Forest | SMOTE | 0.66 | 0.41 |
+| Random Forest | TabDDPM | 0.66 | 0.40 |
+| TabNet | None | 0.08 | 0.04 |
+| TabNet | SMOTE | 0.45 | 0.14 |
+| TabNet | TabDDPM | 0.30 | 0.16 |
 
-| Test | Synthetic fraud | PR-AUC | ROC-AUC | Precision | Recall |
-|---|---|---|---|---|---|
-| Cross-validation | Yes | 0.38 (0.11–0.73) | 0.91 | 0.33 | 0.50 |
-| Cross-validation | No | 0.08 (0.03–0.21) | 0.67 | 0.07 | 0.34 |
-| Later claims | Yes | 0.27 | 0.82 | 0.52 | 0.46 |
-| Later claims | No | 0.23 | 0.71 | 0.35 | 0.25 |
+What this shows:
 
-**Amounts restored from the raw file**
+- **XGBoost and Random Forest beat TabNet.** XGBoost with no oversampling scored higher than TabNet with TabDDPM in 9 of 10 folds, on both versions of the data. The paper reported the opposite.
+- **TabNet needs oversampling, but TabDDPM is not clearly better than SMOTE.** TabDDPM beat no oversampling in 10 of 10 folds (published) and 8 of 10 (restored). It beat SMOTE in only 3 and 4.
+- **Oversampling makes little difference to the tree models.**
 
-| Test | Synthetic fraud | PR-AUC | ROC-AUC | Precision | Recall |
-|---|---|---|---|---|---|
-| Cross-validation | Yes | 0.18 (0.03–0.47) | 0.80 | 0.13 | 0.48 |
-| Cross-validation | No | 0.04 (0.01–0.12) | 0.61 | 0.03 | 0.42 |
-| Later claims | Yes | 0.06 | 0.68 | 0.12 | 0.17 |
-| Later claims | No | 0.04 | 0.71 | 0.00 | 0.00 |
+Folds vary widely because each has only 11 or 12 fraud cases. For example, TabNet with TabDDPM ranged from 0.07 to 0.82 on the published amounts.
 
-TabDDPM's synthetic fraud raised PR-AUC in all 10 folds with the published amounts, and in 8 of 10 with the restored amounts. Both versions balance the classes while training TabNet, so the gain is not just from seeing more fraud rows.
+The date test, which trains on earlier claims, is harder. It is one run with 24 fraud cases, so treat it as a warning, not a ranking. On the published amounts, Random Forest scored 0.56 with no oversampling and TabNet with TabDDPM scored 0.06. On the restored amounts no setup scored above 0.21.
 
-These runs use a generator with three layers of 256 units to keep 44 training runs practical. The paper's larger network was no better: on the same five folds its mean PR-AUC was 0.24, against 0.38 for the smaller one.
+## Is the synthetic fraud any good?
+
+Not yet. The generator learns from only about 38 fraud claims per fold. These are averages over the 11 splits, on the published amounts.
+
+| Check | Paper's learning rate | Current default | Ideal |
+|---|---|---|---|
+| KS distance | 0.52 | 0.39 | 0 |
+| Category coverage | 0.99 | 0.82 | 1 |
+| α-precision (typical of real fraud) | 0.07 | 0.37 | 1 |
+| β-recall (covers the real variety) | 0.91 | 0.64 | 1 |
+| Rows that repeat another synthetic row | 93% | 79% | Low |
+| Exact copies of a real training row | 10% | 7% | 0% |
+
+The paper's learning rate (0.00015) leaves the generator undertrained: most samples sit at the lowest or highest real value. The current default (0.002) is more realistic on average but unstable. In half of the 10 folds, 41–71% of the rows were repeats. In the other half, 98–99% were. It did not raise TabNet's score (0.30, against 0.35 with the paper's rate), so better-looking synthetic data did not mean better detection here.
+
+These results confirm the mode collapse and duplication that the paper listed as untested risks. The exact copies also weaken its claim that the synthetic data preserves privacy.
+
+These runs use three generator layers of 256 units. An earlier check of the paper's size (five layers of 1024) on five folds scored no better.
 
 ## The labels are a bigger limit than the model
 
@@ -55,4 +75,4 @@ python evaluate_model.py "cleaned_nhis_with_fraud_types (1).csv" --output publis
 python evaluate_model.py restored.csv --output restored_amounts.json
 ```
 
-Each evaluation takes about 7 minutes on 4 CPU cores. Per-fold scores are in `results/`.
+Each evaluation takes about 10 minutes on 4 CPU cores. Add `--generator-lr 0.00015` for the paper's learning rate. Per-fold scores are in `results/`.

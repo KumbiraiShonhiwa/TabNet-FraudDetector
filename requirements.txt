@@ -8,3 +8,5 @@ scikit-learn==1.10.0
 scipy==1.18.1
 shap==0.54.1
 synthyverse==0.2.9
+imbalanced-learn==0.14.2
+xgboost==3.5.0

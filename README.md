@@ -55,6 +55,7 @@ TabNet Classifier → Prediction + Confidence
 ├── Simualated_Blockchain.py
 │   └── Block, FraudBlockchain
 ├── evaluate_model.py                      # Cross-validation and date test
+├── synthetic_quality.py                   # KS, coverage, α-precision, β-recall, copies
 ├── restore_amounts.py                     # Repairs amounts lost in the cleaned file
 ├── make_sample_data.py                    # Made-up claims for trying the code
 └── tests/
@@ -68,7 +69,7 @@ Before training TabNet, the pipeline augments the dataset using **TabDDPM** from
 
 ### Why TabDDPM?
 
-Fraud cases are rare and difficult to model. TabDDPM learns the joint distribution of the dataset and generates **realistic synthetic fraud samples**, improving model generalisation without naive oversampling.
+Fraud cases are rare and difficult to model. TabDDPM learns the joint distribution of the dataset and generates synthetic fraud samples for training. On this dataset it helps TabNet compared with no oversampling, but it does not clearly beat SMOTE, and plain XGBoost scores higher than TabNet. See [RESULTS.md](RESULTS.md).
 
 ### Synthetic generation flow
 
@@ -130,7 +131,7 @@ chain.save("audit_log.json")
 python evaluate_model.py claims.csv
 ```
 
-This runs repeated cross-validation and a train-on-past, test-on-later check. See [RESULTS.md](RESULTS.md) for the scores and for problems found in the dataset.
+This runs repeated cross-validation and a train-on-past, test-on-later check, compares TabNet with Random Forest and XGBoost, and checks the quality of the synthetic fraud. See [RESULTS.md](RESULTS.md) for the scores and for problems found in the dataset.
 
 ### Run the tests
 

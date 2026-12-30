@@ -82,3 +82,10 @@ def test_text_labels_become_binary():
 def test_standalone_model_script_runs(claims_csv, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     FraudPipeline(claims_csv).run()
+
+
+def test_generator_keeps_exact_real_values():
+    claims = make_claims(200)
+    claims["AGE"] = 45.22848664688427
+    synthetic = SyntheticGenerator(**FAST).fit(claims).generate(20)
+    assert (synthetic["AGE"] == 45.22848664688427).all()
