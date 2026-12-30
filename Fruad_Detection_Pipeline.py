@@ -1,8 +1,9 @@
 """
-fraud_pipeline_with_blockchain.py
-==================================
+Fruad_Detection_Pipeline.py
+===========================
 A single class — BlockchainFraudPipeline — that integrates:
 
+  0. Augmentation        (TabDDPM synthetic fraud, training split only)
   1. Model training      (TabNet via FraudDetector)
   2. Explanation         (SHAP KernelExplainer + LIME LimeTabularExplainer)
   3. Blockchain logging  (FraudBlockchain, one block per prediction)
@@ -20,7 +21,10 @@ Pipeline flow
 
 from __future__ import annotations
 
+import argparse
+
 import numpy as np
+import pandas as pd
 import shap
 from lime.lime_tabular import LimeTabularExplainer
 
@@ -33,7 +37,11 @@ from TabNet_Model import (
     FeatureEncoder,
     FraudDetector,
 )
-from Simualated_Blockchain import FraudBlockchain
+from Simualated_Blockchain import FraudBlockchain, LIMERecord
+
+# Identifiers are never model inputs. The generator numbers its rows from 1, so
+# an ID would tell the model which rows are synthetic.
+ID_COLUMNS = ["Patient ID"]
 
 
 # ---------------------------------------------------------------------------
@@ -45,18 +53,21 @@ class BlockchainFraudPipeline:
     End-to-end fraud-detection pipeline with blockchain audit logging.
 
     Each call to run() will:
-      1. _load_and_prepare  — load CSV, split, encode features
+      1. _load_and_prepare  — load CSV, split, augment the training split, encode
       2. _train             — fit TabNet on train split, validate on valid split
       3. _build_explainers  — create SHAP KernelExplainer + LIME LimeTabularExplainer
       4. _log_predictions   — for every instance in x_explain: compute SHAP + LIME, then append a block to the chain
 
     Parameters
     ----------
-    csv_path      : path to the cleaned, balanced CSV dataset
+    csv_path      : path to the claims CSV. Pass real rows only: synthetic rows in
+                    the file would end up in the test split
     target_column : label column name (default "FRAUD_TYPE")
     model_name    : displayed in every block's ModelMetadata
     version       : semantic version string displayed in every block
     shap_background_n : how many training rows to use as SHAP background
+    augment       : balance the training split with TabDDPM synthetic fraud
+    generator_params : overrides for SyntheticGenerator (epochs, lr, …)
     """
 
     CLASS_NAMES = ["No Fraud", "Fraud"]
@@ -68,15 +79,20 @@ class BlockchainFraudPipeline:
         model_name: str = "TabNet-FraudDetector",
         version: str = "1.0.0",
         shap_background_n: int = 100,
+        augment: bool = True,
+        generator_params: dict | None = None,
     ) -> None:
         self.csv_path = csv_path
         self.target_column = target_column
         self.model_name = model_name
         self.version = version
         self.shap_background_n = shap_background_n
+        self.augment = augment
+        self.generator_params = generator_params or {}
 
         # Populated during run()
         self.chain: FraudBlockchain | None = None
+        self.test_auc: float | None = None
         self._detector: FraudDetector | None = None
         self._features: list[str] | None = None
         self._shap_explainer: shap.KernelExplainer | None = None
@@ -103,6 +119,8 @@ class BlockchainFraudPipeline:
         # 2. Model
         print("\n[2/4] Training model …")
         self._train(x_train, y_train, x_valid, y_valid)
+        self.test_auc = self._detector.evaluate(x_test, y_test, split_name="test")
+        self._detector.classification_summary(x_test, y_test)
 
         # 3. Explainers
         print("\n[3/4] Building SHAP and LIME explainers …")
@@ -137,6 +155,8 @@ class BlockchainFraudPipeline:
         # Split
         splitter = DataSplitter(self.target_column)
         df = splitter.split(df)
+        if self.augment:
+            df = self._augment_training_split(df)
         train_idx = DataSplitter.get_indices(df, "train")
         valid_idx = DataSplitter.get_indices(df, "valid")
         test_idx = DataSplitter.get_indices(df, "test")
@@ -144,7 +164,7 @@ class BlockchainFraudPipeline:
         # Encode
         encoder = FeatureEncoder(
             target_column=self.target_column,
-            unused_columns=["Set"],
+            unused_columns=["Set", *ID_COLUMNS],
         )
         df = encoder.fit_transform(df, train_idx)
 
@@ -165,6 +185,29 @@ class BlockchainFraudPipeline:
             f"  Splits — train: {len(x_train)}, valid: {len(x_valid)}, test: {len(x_test)}")
         print(f"  Features ({len(self._features)}): {self._features}")
         return x_train, y_train, x_valid, y_valid, x_test, y_test
+
+    def _augment_training_split(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Add synthetic fraud until the training split is balanced.
+
+        The generator sees only real training fraud, and its rows go only into
+        the training split, so validation and test stay entirely real.
+        """
+        # Imported here so --no-augment works without synthyverse installed
+        from TabDDPM_Synthetic_Data_Generator import SyntheticGenerator
+
+        train = df[df["Set"] == "train"]
+        fraud = train[train[self.target_column] == 1]
+        n_needed = len(train) - 2 * len(fraud)
+        if n_needed <= 0:
+            print("  Training split is already balanced; no synthetic rows added")
+            return df
+
+        generator = SyntheticGenerator(**self.generator_params)
+        synthetic = generator.fit(fraud.drop(columns="Set")).generate(n_needed)
+        synthetic["Set"] = "train"
+        print(f"  Added {n_needed} synthetic fraud rows, learned from {len(fraud)} real ones")
+        return pd.concat([df, synthetic], ignore_index=True)
 
     # -----------------------------------------------------------------------
     # Step 2 — Model training
@@ -256,21 +299,10 @@ class BlockchainFraudPipeline:
                 detector=self._detector,
                 shap_values=shap_values,
                 shap_explainer=self._shap_explainer,
-                lime_explainer=None,          # we pass the resolved record directly below
+                lime_record=lime_exp,
                 model_feature_importance=self.model_feature_importance,
                 instance_feature_importance=instance_importance,
-                num_lime_features=num_lime_features,
             )
-
-            # Overwrite the LIME record that add_prediction_block left empty
-            # (since we already called LIME above for efficiency — one call per instance)
-            block = self.chain.get_block(i)
-            block.lime = lime_exp
-            # Recompute hash so block integrity is maintained after the update
-            block.hash = block._compute_hash()
-            # Repair the next block's previous_hash if it already exists
-            if i + 1 < len(self.chain):
-                self.chain.get_block(i + 1).previous_hash = block.hash
 
             if (i + 1) % 10 == 0 or i == len(instances) - 1:
                 print(f"  Logged block {i + 1}/{len(instances)}")
@@ -297,13 +329,7 @@ class BlockchainFraudPipeline:
         instance: np.ndarray,
         num_features: int,
     ):
-        """
-        Return a populated LIMERecord for a single instance.
-        Importing the dataclass here avoids a circular-import risk if the
-        blockchain module is ever split further.
-        """
-        from Simualated_Blockchain import LIMERecord
-
+        """Return a populated LIMERecord for a single instance."""
         try:
             exp = self._lime_explainer.explain_instance(
                 instance,
@@ -326,13 +352,7 @@ class BlockchainFraudPipeline:
 
     def _explain_instance_feature_importance(self, x_test: np.ndarray) -> dict[str, float] | None:
         """
-        Return a dictionary of feature importance scores for the given instance,
-        using the pre-computed global feature importance from the model.
-
-        This is a simplified example of how one might include model-level
-        feature importance in the blockchain record. In a real implementation,
-        you might want to compute local feature importance specific to the instance
-        (e.g., using SHAP values) rather than using global importance scores.
+        Return TabNet's own attention-based importance for this instance.
         """
         return self._detector.explain_with_tabnet_importance(x_test)
 
@@ -341,22 +361,33 @@ class BlockchainFraudPipeline:
 # Entry point
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Augment, train, explain and log fraud predictions.")
+    parser.add_argument("csv_path", help="claims CSV (real rows only)")
+    parser.add_argument("--target", default="FRAUD_TYPE")
+    parser.add_argument("--no-augment", action="store_true",
+                        help="train without synthetic fraud rows")
+    parser.add_argument("--generator-epochs", type=int, default=5000)
+    parser.add_argument("--n-explain", type=int, default=50)
+    parser.add_argument("--audit-log", default="fraud_blockchain_log.json")
+    args = parser.parse_args()
+
     pipeline = BlockchainFraudPipeline(
-        csv_path="cleaned_datatset_balanced_balanced.csv",
-        target_column="FRAUD_TYPE",
-        model_name="TabNet-FraudDetector",
-        version="1.0.0",
-        shap_background_n=100,
+        csv_path=args.csv_path,
+        target_column=args.target,
+        augment=not args.no_augment,
+        generator_params={"epochs": args.generator_epochs},
     )
-
-    chain = pipeline.run(n_explain=50, num_lime_features=7)
-
+    chain = pipeline.run(n_explain=args.n_explain)
     chain.print_chain()
-    chain.save("fraud_blockchain_log.json")
+    chain.save(args.audit_log)
 
     # Reload and verify integrity
-    from Simualated_Blockchain import FraudBlockchain as BC
-    reloaded = BC.load("fraud_blockchain_log.json")
-    assert reloaded.is_chain_valid(), "Chain integrity check failed after reload!"
+    if not FraudBlockchain.load(args.audit_log).is_chain_valid():
+        raise SystemExit("Chain integrity check failed after reload!")
     print("\nChain integrity verified ✓")
+
+
+if __name__ == "__main__":
+    main()

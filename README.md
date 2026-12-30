@@ -35,7 +35,7 @@ TabNet Classifier → Prediction + Confidence
 * **TabNet classifier** — attention-based tabular deep learning model with built-in feature selection
 * **SHAP explanations** — per-feature attribution values for every prediction
 * **LIME explanations** — human-readable rule/weight pairs per instance
-* **Blockchain audit log** — immutable record of model inputs, outputs, and explanations
+* **Blockchain audit log** — hash-linked record of model inputs, outputs, and explanations. Editing a saved block breaks the chain check. It is a simulation in one JSON file, so someone who can rewrite the whole file can also rebuild its hashes
 
 ---
 
@@ -43,23 +43,19 @@ TabNet Classifier → Prediction + Confidence
 
 ```
 .
-├── Model.py
-│   ├── DataLoader
-│   ├── DataSplitter
-│   ├── FeatureEncoder
-│   ├── FraudDetector              # TabNet wrapper
-│   ├── ModelExplainer            # SHAP + LIME
-│   └── FraudPipeline
-│
-├── SyntheticGenerator.py         # NEW: TabDDPM wrapper class
-│   └── TabDDPMSynthesizer       # fit() and sample() synthetic data
-│
+├── Fruad_Detection_Pipeline.py            # Main entry point
+│   └── BlockchainFraudPipeline            # split → augment → train → explain → log
+├── TabNet_Model.py
+│   ├── DataLoader, DataSplitter, FeatureEncoder
+│   ├── FraudDetector                      # TabNet wrapper
+│   ├── ModelExplainer                     # SHAP + LIME plots
+│   └── FraudPipeline                      # TabNet on its own, with plots
+├── TabDDPM_Synthetic_Data_Generator.py
+│   └── SyntheticGenerator                 # fit(), generate(), evaluate()
 ├── Simualated_Blockchain.py
-│   ├── Block
-│   └── FraudBlockchain
-│
-└── Fruad_Detection_Pipeline.py
-    └── BlockchainFraudPipeline   # train → explain → log
+│   └── Block, FraudBlockchain
+├── make_sample_data.py                    # Made-up claims for trying the code
+└── tests/
 ```
 
 ---
@@ -75,15 +71,15 @@ Fraud cases are rare and difficult to model. TabDDPM learns the joint distributi
 ### Synthetic generation flow
 
 ```
-Original Dataset
+Original dataset
       ↓
-TabDDPMSynthesizer.fit(real_data)
+Split into train / validation / test
       ↓
-TabDDPMSynthesizer.sample(n)
+SyntheticGenerator.fit(training fraud only)
       ↓
-Concatenate with real data
+Add synthetic fraud to the training split until it is balanced
       ↓
-Train TabNet on augmented dataset
+Train TabNet; validate and test on real rows only
 ```
 
 ---
@@ -92,56 +88,45 @@ Train TabNet on augmented dataset
 
 ### Install dependencies
 
+Tested on Python 3.13.
+
 ```bash
-pip install pytorch-tabnet shap lime scikit-learn pandas numpy torch synthyverse
+pip install -r requirements.txt
 ```
 
----
+### Get data
 
-### Step 1 — Generate synthetic data
+Download the [NHIS Healthcare Claims and Fraud Dataset](https://www.kaggle.com/datasets/bonifacechosen/nhis-healthcare-claims-and-fraud-dataset) from Kaggle. The paper uses `cleaned_nhis_with_fraud_types (1).csv` (4,388 claims, 56 of them fraud). Use that original file, not one that already has synthetic rows in it. A full run on it takes about 6 minutes on a 4-core CPU.
 
-```python
-from SyntheticGenerator import TabDDPMSynthesizer
-import pandas as pd
+To try the code without it, write a made-up file with the same columns. Its fraud pattern is invented, so scores on it mean nothing.
 
-# ── Load dataset ─────────────────────────────────────────────────────────
-    df = pd.read_csv("cleaned_datatset_balanced.csv")
-    print(f"Loaded {len(df):,} rows  |  columns: {df.columns.tolist()}\n")
-
-    # ── Initialise generator ─────────────────────────────────────────────────
-    generator = SyntheticGenerator(
-        epochs=1000,
-        scheduler="cosine",
-        random_state=42,
-    )
-    print(generator)
-
-    # ── Fit ──────────────────────────────────────────────────────────────────
-    generator.fit(df)
-
-    # ── Generate ─────────────────────────────────────────────────────────────
-    X_syn = generator.generate(1000)
-    print(f"\nGenerated {len(X_syn):,} synthetic rows.")
-    print(X_syn.head())
+```bash
+python make_sample_data.py sample_claims.csv
 ```
 
----
+### Run the whole pipeline
 
-### Step 2 — Run the integrated blockchain pipeline
+```bash
+python Fruad_Detection_Pipeline.py sample_claims.csv --n-explain 50
+```
+
+This splits the data, balances the training split with synthetic fraud, trains TabNet, explains 50 test predictions and saves the audit log to `fraud_blockchain_log.json`. Use `--generator-epochs 100` for a quick run, or `--no-augment` to skip the synthetic data.
+
+From Python:
 
 ```python
-from fraud_pipeline_with_blockchain import BlockchainFraudPipeline
+from Fruad_Detection_Pipeline import BlockchainFraudPipeline
 
-pipeline = BlockchainFraudPipeline(
-    dataframe=augmented_df,
-    target_column="FRAUD_TYPE",
-    model_name="TabNet-FraudDetector",
-    version="2.0.0",
-)
-
+pipeline = BlockchainFraudPipeline("sample_claims.csv", version="2.0.0")
 chain = pipeline.run(n_explain=50, num_lime_features=7)
-
 chain.save("audit_log.json")
+```
+
+### Run the tests
+
+```bash
+pip install pytest
+python -m pytest tests
 ```
 
 ---

@@ -1,0 +1,10 @@
+torch==2.9.1  # synthyverse 0.2.9 fails to import on torch 2.16
+lime==0.2.0.1
+matplotlib==3.11.2
+numpy==2.5.5
+pandas==3.1.2
+pytorch-tabnet==4.1.0
+scikit-learn==1.10.0
+scipy==1.18.1
+shap==0.54.1
+synthyverse==0.2.9
