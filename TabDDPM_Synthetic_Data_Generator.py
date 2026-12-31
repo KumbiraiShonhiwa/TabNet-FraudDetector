@@ -21,9 +21,9 @@ Dataset-specific handling
 
 Usage
 -----
-    python synthetic_generator.py                    # runs __main__
+    python TabDDPM_Synthetic_Data_Generator.py claims.csv --rows 1000 --output synthetic.csv
 
-    from synthetic_generator import SyntheticGenerator
+    from TabDDPM_Synthetic_Data_Generator import SyntheticGenerator
     gen = SyntheticGenerator(epochs=1000, scheduler="cosine", random_state=42)
     gen.fit(df)
     synthetic_df = gen.generate(1000)
@@ -32,11 +32,12 @@ Usage
 
 Install
 -------
-    pip install synthyverse pandas numpy scikit-learn scipy
+    pip install -r requirements.txt
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
 import pickle
 from dataclasses import dataclass, field
@@ -170,12 +171,21 @@ class SyntheticGenerator:
 
     Parameters
     ----------
-    epochs       : Diffusion training epochs. Default 1000.
+    The paper's learning rate (1.5e-4) leaves the model undertrained on this few
+    fraud rows: nearly all its samples repeat the lowest and highest real values.
+    The defaults here are Synthyverse's own, which are more realistic but
+    still repeat rows. See RESULTS.md. For the paper's settings use lr=1.5e-4, n_layers=5
+    and hidden_units=1024 (Synthyverse gives every layer the same width).
+
+    epochs       : Diffusion training epochs. Default 5000.
     scheduler    : Noise schedule — ``"linear"`` or ``"cosine"``. Default
                    ``"cosine"`` (recommended for tabular data).
     random_state : Integer seed for full reproducibility. Default 42.
-    batch_size   : Mini-batch size. Default 256.
-    lr           : Optimiser learning rate. Default 1e-3.
+    batch_size   : Rows per training and sampling batch. Default 4096.
+    lr           : Optimiser learning rate. Default 2e-3.
+    weight_decay : L2 regularisation. Default 1e-5.
+    n_layers     : Hidden layers in the denoising MLP. Default 3.
+    hidden_units : Width of each hidden layer. Default 256.
     """
 
     # QuantileTransformer config (maps numerical columns to N(0,1) before
@@ -185,22 +195,31 @@ class SyntheticGenerator:
 
     def __init__(
         self,
-        epochs: int = 1000,
+        epochs: int = 5000,
         scheduler: str = "cosine",
         random_state: int = 42,
-        batch_size: int = 256,
-        lr: float = 1e-3,
+        batch_size: int = 4096,
+        lr: float = 2e-3,
+        weight_decay: float = 1e-5,
+        n_layers: int = 3,
+        hidden_units: int = 256,
     ) -> None:
         self.epochs       = epochs
         self.scheduler    = scheduler
         self.random_state = random_state
         self.batch_size   = batch_size
         self.lr           = lr
+        self.weight_decay = weight_decay
+        self.n_layers     = n_layers
+        self.hidden_units = hidden_units
+        self._n_generate_calls = 0
 
         # Preprocessing state — populated during fit()
         self._qt:            Dict[str, QuantileTransformer] = {}  # num cols
         self._le:            Dict[str, LabelEncoder]        = {}  # cat cols
         self._date_ref:      Dict[str, pd.Timestamp]        = {}  # date anchor
+        self._decimals:      Dict[str, int]                 = {}  # num cols
+        self._exact:         Dict[str, Dict[float, float]]   = {}  # num cols
         self._n_train_rows:  int                            = 0
         self._fitted:        bool                           = False
 
@@ -242,6 +261,14 @@ class SyntheticGenerator:
         self._model = TabDDPMGenerator(
             target_column=_TARGET_COL,
             epochs=self.epochs,
+            lr=self.lr,
+            weight_decay=self.weight_decay,
+            batch_size=self.batch_size,
+            model_params={
+                "n_layers_hidden": self.n_layers,
+                "n_units_hidden": self.hidden_units,
+                "dropout": 0.0,
+            },
             scheduler=self.scheduler,
             random_state=self.random_state,
         )
@@ -280,7 +307,12 @@ class SyntheticGenerator:
 
         logger.info("generate() — requesting %d rows", n_samples)
         try:
-            raw: pd.DataFrame = self._model.generate(n_samples)
+            # Synthyverse reuses one sampling seed by default, which would make
+            # every call return the same rows.
+            raw: pd.DataFrame = self._model.generate(
+                n_samples, random_state=self.random_state + self._n_generate_calls
+            )
+            self._n_generate_calls += 1
         except Exception as exc:
             raise RuntimeError(
                 f"TabDDPMGenerator.generate() failed: {exc}"
@@ -435,6 +467,12 @@ class SyntheticGenerator:
         num_and_date = _NUM_COLS + _DATE_COLS
         for col in num_and_date:
             vals = df[col].astype(float).values.reshape(-1, 1)
+            if fit and col in _NUM_COLS:
+                known_vals = df[col].dropna()
+                self._decimals[col] = next(
+                    (d for d in range(2) if (known_vals.round(d) == known_vals).all()), 2
+                )
+                self._exact[col] = dict(zip(known_vals.round(self._decimals[col]), known_vals))
             if fit:
                 qt = QuantileTransformer(
                     n_quantiles=min(self._QT_N_QUANTILES, len(df)),
@@ -493,9 +531,13 @@ class SyntheticGenerator:
             vals = df[col].values.reshape(-1, 1)
             df[col] = self._qt[col].inverse_transform(vals).flatten()
 
-        # ── Clip numerical columns to valid ranges ──────────────────────────
-        df["AGE"]           = df["AGE"].clip(lower=0).round(1)
-        df["Amount Billed"] = df["Amount Billed"].clip(lower=0).round(2)
+        # ── Clip to valid ranges, at the precision of the real data ─────────
+        # Extra decimals would mark a row as synthetic.
+        for col in _NUM_COLS:
+            rounded = df[col].clip(lower=0).round(self._decimals[col])
+            # Some real values have more decimals, such as ages filled with the
+            # mean. Give a synthetic row the exact real value, not a rounded one.
+            df[col] = rounded.map(self._exact[col]).fillna(rounded)
 
         # ── Reconstruct date strings from ordinal ───────────────────────────
         for col in _DATE_COLS:
@@ -561,32 +603,16 @@ class SyntheticGenerator:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(message)s")
 
-    # ── Load dataset ─────────────────────────────────────────────────────────
-    df = pd.read_csv("dataset.csv")
-    print(f"Loaded {len(df):,} rows  |  columns: {df.columns.tolist()}\n")
+    parser = argparse.ArgumentParser(description="Generate synthetic claims with TabDDPM.")
+    parser.add_argument("csv_path")
+    parser.add_argument("--rows", type=int, default=1000)
+    parser.add_argument("--epochs", type=int, default=5000)
+    parser.add_argument("--output", default="synthetic_claims.csv")
+    args = parser.parse_args()
 
-    # ── Initialise generator ─────────────────────────────────────────────────
-    generator = SyntheticGenerator(
-        epochs=1000,
-        scheduler="cosine",
-        random_state=42,
-    )
-    print(generator)
-
-    # ── Fit ──────────────────────────────────────────────────────────────────
-    generator.fit(df)
-
-    # ── Generate ─────────────────────────────────────────────────────────────
-    X_syn = generator.generate(1000)
-    print(f"\nGenerated {len(X_syn):,} synthetic rows.")
-    print(X_syn.head())
-
-    # ── Evaluate ─────────────────────────────────────────────────────────────
-    report = generator.evaluate(df, X_syn)
-    print(f"\n{report}")
-
-    # ── Persist and reload ───────────────────────────────────────────────────
-    generator.save("fraud_generator.pkl")
-    gen2  = SyntheticGenerator.load("fraud_generator.pkl")
-    X_syn2 = gen2.generate(500)
-    print(f"\nPost-reload sample shape: {X_syn2.shape}")
+    df = pd.read_csv(args.csv_path)
+    generator = SyntheticGenerator(epochs=args.epochs).fit(df)
+    X_syn = generator.generate(args.rows)
+    X_syn.to_csv(args.output, index=False)
+    print(f"Saved {len(X_syn):,} synthetic rows to {args.output}")
+    print(generator.evaluate(df, X_syn))

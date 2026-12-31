@@ -20,3 +20,11 @@ rad.json
 *.flf
 #Test results file
 TestResults.xml
+### Python ###
+__pycache__/
+.pytest_cache/
+# Data and generated files
+*.csv
+*.pkl
+tabnet_model_test_1.zip
+fraud_blockchain_log.json

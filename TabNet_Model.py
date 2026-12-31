@@ -10,6 +10,7 @@ Refactored into an OOP architecture with clear separation of concerns:
   - FraudPipeline:    Orchestrates the end-to-end workflow.
 """
 
+import argparse
 import os
 import numpy as np
 import pandas as pd
@@ -22,12 +23,13 @@ from sklearn.preprocessing import LabelEncoder
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import roc_auc_score, classification_report, confusion_matrix
 from pytorch_tabnet.tab_model import TabNetClassifier
-from pytorch_tabnet.augmentations import ClassificationSMOTE
 from lime.lime_tabular import LimeTabularExplainer
 
-from Simualated_Blockchain import *  # noqa: F401,F403 – preserved from original
-
 np.random.seed(0)
+
+# Identifiers are never model inputs. The generator numbers its rows from 1, so
+# an ID would tell the model which rows are synthetic.
+ID_COLUMNS = ["Patient ID"]
 
 
 # ---------------------------------------------------------------------------
@@ -46,7 +48,32 @@ class DataLoader:
         df = pd.read_csv(self.filepath)
         if self.target_column not in df.columns:
             raise ValueError(f"Target column '{self.target_column}' not found in dataset.")
-        return df
+        return clean_claims(df, self.target_column)
+
+
+# Dirty values found in the dataset's GENDER column.
+GENDER_NORM = {"f": "F", "F": "F", "m": "M", "M": "M"}
+NOT_FRAUD_LABELS = {"no fraud", "not fraud", "non-fraud", "legitimate", "0"}
+
+
+def clean_claims(df: pd.DataFrame, target_column: str) -> pd.DataFrame:
+    """
+    Normalise raw claims so real and synthetic rows share one format.
+
+    Text fraud labels become 0 (legitimate) or 1 (any fraud category), and
+    GENDER becomes M / F / Unknown. Rows without a label are dropped.
+    """
+    df = df.dropna(subset=[target_column]).reset_index(drop=True)
+    if not pd.api.types.is_numeric_dtype(df[target_column]):
+        labels = df[target_column].astype(str).str.strip().str.lower()
+        df[target_column] = (~labels.isin(NOT_FRAUD_LABELS)).astype(int)
+    else:
+        df[target_column] = (df[target_column] != 0).astype(int)
+    if "GENDER" in df.columns:
+        df["GENDER"] = (
+            df["GENDER"].astype(str).str.strip().map(GENDER_NORM).fillna("Unknown")
+        )
+    return df
 
 
 # ---------------------------------------------------------------------------
@@ -106,59 +133,50 @@ class DataSplitter:
 
 class FeatureEncoder:
     """
-    Label-encodes categorical columns and fills missing values.
-    Tracks which columns are categorical and their cardinalities for TabNet.
-    """
+    Turns claims into numbers, learning everything from the training rows only.
 
-    CARDINALITY_THRESHOLD = 200
-    FILL_VALUE_NUMERIC = -999
+    Numbers stay numeric, dates become days since the first training date, and
+    text becomes category codes. Code 0 means "not seen in training".
+    """
 
     def __init__(self, target_column: str, unused_columns: list[str]):
         self.target_column = target_column
         self.unused_columns = unused_columns
         self.categorical_columns: list[str] = []
         self.categorical_dims: dict[str, int] = {}
-        self._label_encoders: dict[str, LabelEncoder] = {}
 
     def fit_transform(self, df: pd.DataFrame, train_indices: pd.Index) -> pd.DataFrame:
-        """Encode all features and the target column in-place."""
-        nunique = df.nunique()
-        dtypes = df.dtypes
-
+        """Encode all features and the target column."""
+        df = df.copy()
         for col in df.columns:
-            if col in self.unused_columns:
+            if col in self.unused_columns or col == self.target_column:
                 continue
+            if col.upper().startswith("DATE"):
+                dates = pd.to_datetime(df[col], errors="coerce")
+                df[col] = (dates - dates.loc[train_indices].min()).dt.days.astype(float)
 
-            if dtypes[col] == "object" or nunique[col] < self.CARDINALITY_THRESHOLD:
-                df = self._encode_categorical(df, col, dtypes[col])
-            else:
+            if pd.api.types.is_numeric_dtype(df[col]):
                 df = self._fill_numeric(df, col, train_indices)
+            else:
+                df = self._encode_categorical(df, col, train_indices)
 
-        df = self._encode_target(df)
-        return df
+        return self._encode_target(df)
 
-    def _encode_categorical(self, df: pd.DataFrame, col: str, dtype) -> pd.DataFrame:
-        le = LabelEncoder()
-        if dtype == "object":
-            col_data = df[col].fillna("").astype(str)
-        else:
-            col_data = df[col].fillna(self.FILL_VALUE_NUMERIC).astype(str)
-
-        df[col] = le.fit_transform(col_data)
-        self._label_encoders[col] = le
+    def _encode_categorical(self, df: pd.DataFrame, col: str, train_indices: pd.Index) -> pd.DataFrame:
+        values = df[col].fillna("").astype(str)
+        codes = {v: i for i, v in enumerate(sorted(values.loc[train_indices].unique()), start=1)}
+        df[col] = values.map(codes).fillna(0).astype(int)
         self.categorical_columns.append(col)
-        self.categorical_dims[col] = len(le.classes_)
-        print(f"  [encode] {col}: {df[col].nunique()} classes")
+        self.categorical_dims[col] = len(codes) + 1
         return df
 
     def _fill_numeric(self, df: pd.DataFrame, col: str, train_indices: pd.Index) -> pd.DataFrame:
-        train_mean = df.loc[train_indices, col].mean()
-        df[col] = df[col].fillna(train_mean)
+        df[col] = df[col].fillna(df.loc[train_indices, col].mean())
         return df
 
     def _encode_target(self, df: pd.DataFrame) -> pd.DataFrame:
         target = self.target_column
-        if df[target].dtype == "object":
+        if not pd.api.types.is_numeric_dtype(df[target]):
             df[target] = df[target].fillna("0").astype(str)
             df[target] = LabelEncoder().fit_transform(df[target])
         else:
@@ -201,7 +219,6 @@ class FraudDetector:
 
     def __init__(self, cat_idxs: list[int], cat_dims: list[int], max_epochs: int = 50):
         self.max_epochs = max_epochs if not os.getenv("CI", False) else 2
-        self.augmentation = ClassificationSMOTE(p=0.2)
 
         params = {**self.DEFAULT_TABNET_PARAMS, "cat_idxs": cat_idxs, "cat_dims": cat_dims}
         self.model = TabNetClassifier(**params)
@@ -234,7 +251,6 @@ class FraudDetector:
             num_workers=0,
             weights=1,
             drop_last=False,
-            augmentations=self.augmentation,
             compute_importance=True,
         )
 
@@ -264,7 +280,6 @@ class FraudDetector:
                 num_workers=0,
                 weights=1,
                 drop_last=False,
-                augmentations=self.augmentation,
                 compute_importance=compute_importance,
             )
             histories.append(self.model.history["valid_auc"])
@@ -394,7 +409,6 @@ class ModelExplainer:
 
     def compute_shap(self, x_background: np.ndarray, x_explain: np.ndarray) -> None:
         """Compute SHAP values using a KernelExplainer."""
-        shap.initjs()
         self._shap_explainer = shap.KernelExplainer(
             self.detector.predict_proba, x_background
         )
@@ -427,8 +441,9 @@ class ModelExplainer:
         self._require_shap()
         shap.decision_plot(
             self._shap_explainer.expected_value[1],
-            self._shap_values[instance_index],
-            features=self._shap_explanation.data,
+            self._shap_values[instance_index, :, 1],
+            features=self._shap_explanation.data[instance_index],
+            feature_names=self.features,
         )
 
     # ------------------------------------------------------------------
@@ -506,7 +521,7 @@ class FraudPipeline:
         print("[3/5] Encoding features …")
         encoder = FeatureEncoder(
             target_column=self.target_column,
-            unused_columns=["Set"],
+            unused_columns=["Set", *ID_COLUMNS],
         )
         df = encoder.fit_transform(df, train_idx)
         features = encoder.get_feature_list(df)
@@ -569,8 +584,9 @@ class FraudPipeline:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pipeline = FraudPipeline(
-        csv_path="cleaned_datatset_balanced_balanced_balanced.csv",
-        target_column="FRAUD_TYPE",
-    )
+    parser = argparse.ArgumentParser(description="Train and explain TabNet on a claims CSV.")
+    parser.add_argument("csv_path")
+    parser.add_argument("--target", default="FRAUD_TYPE")
+    args = parser.parse_args()
+    pipeline = FraudPipeline(csv_path=args.csv_path, target_column=args.target)
     pipeline.run()

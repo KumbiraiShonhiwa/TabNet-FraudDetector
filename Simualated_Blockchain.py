@@ -242,6 +242,7 @@ class FraudBlockchain:
         model_feature_importance: np.ndarray | None = None,
         instance_feature_importance: np.ndarray | None = None,
         num_lime_features: int = 7,
+        lime_record: LIMERecord | None = None,
     ) -> Block:
         """
         Build and append a block for one prediction instance.
@@ -255,6 +256,7 @@ class FraudBlockchain:
         shap_explainer  : optional KernelExplainer (used to extract base_value)
         lime_explainer  : optional LimeTabularExplainer
         num_lime_features: how many LIME features to record
+        lime_record     : optional ready-made LIMERecord (used instead of lime_explainer)
         """
         row = instance.reshape(1, -1)
 
@@ -270,9 +272,10 @@ class FraudBlockchain:
         )
 
         # --- LIME ---
-        lime_record = self._build_lime(
-            row, detector, lime_explainer, num_lime_features
-        )
+        if lime_record is None:
+            lime_record = self._build_lime(
+                row, detector, lime_explainer, num_lime_features
+            )
 
         # --- Model Feature Importance ---
         model_feature_importance_record = model_feature_importance if model_feature_importance is not None else None
@@ -406,7 +409,7 @@ class FraudBlockchain:
         sv = np.array(shap_values)
         if sv.ndim == 3:
             # Take class-1 (Fraud) values for this instance
-            vals = sv[0, :, 1] if sv.shape[0] > 1 else sv[0, :, 1]
+            vals = sv[0, :, 1]
         elif sv.ndim == 2:
             vals = sv[0]
         else:
