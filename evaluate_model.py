@@ -23,6 +23,8 @@ import pandas as pd
 from sklearn.metrics import average_precision_score, precision_score, recall_score, roc_auc_score
 from sklearn.model_selection import StratifiedGroupKFold
 
+from TabNet_Model import ID_COLUMNS
+
 TARGET = "FRAUD_TYPE"
 MODELS = ["TabNet", "Random Forest", "XGBoost"]
 OVERSAMPLING = ["none", "SMOTE", "TabDDPM"]
@@ -31,7 +33,7 @@ DATE = "DATE OF ENCOUNTER"
 
 def claim_groups(df: pd.DataFrame) -> np.ndarray:
     """Same group number for claims that differ only in Patient ID."""
-    features = [c for c in df.columns if c not in ("Patient ID", TARGET)]
+    features = [c for c in df.columns if c not in (*ID_COLUMNS, TARGET)]
     return df.groupby(features, dropna=False, sort=False).ngroup().to_numpy()
 
 
@@ -63,6 +65,16 @@ def date_split(df: pd.DataFrame, train_share: float = 0.7) -> pd.DataFrame:
     return df.assign(Set=sets)
 
 
+def later_split(df: pd.DataFrame, later: pd.DataFrame) -> pd.DataFrame:
+    """Train on one table and test on a later one, without providers seen in training."""
+    for column in ID_COLUMNS:
+        if column in df.columns and column in later.columns:
+            later = later[~later[column].isin(df[column])]
+    sets = np.full(len(df), "train", dtype=object)
+    _hold_out_validation(sets, df, seed=0)
+    return pd.concat([df.assign(Set=sets), later.assign(Set="test")], ignore_index=True)
+
+
 def score(y: np.ndarray, proba: np.ndarray) -> dict:
     flagged = proba >= 0.5
     return {
@@ -72,6 +84,7 @@ def score(y: np.ndarray, proba: np.ndarray) -> dict:
         "roc_auc": float(roc_auc_score(y, proba)),
         "precision": float(precision_score(y, flagged, zero_division=0)),
         "recall": float(recall_score(y, flagged)),
+        "fraud_in_top_500": int(y[np.argsort(-proba, kind="stable")[:500]].sum()),
     }
 
 
@@ -137,7 +150,7 @@ def run_split(job: tuple) -> tuple[list[dict], dict]:
 
 def summarise(results: list[dict]) -> pd.DataFrame:
     table = pd.DataFrame(results)
-    table["test"] = np.where(table["split"] == "date", "date", "cross-validation")
+    table["test"] = np.where(table["split"].str.startswith("cv"), "cross-validation", table["split"])
     grouped = table.groupby(["test", "model", "oversampling"])
     out = grouped[["pr_auc", "roc_auc", "precision", "recall"]].mean()
     out.insert(1, "pr_auc_min", grouped["pr_auc"].min())
@@ -159,13 +172,16 @@ def main() -> None:
     parser.add_argument("--models", nargs="+", choices=MODELS, default=MODELS)
     parser.add_argument("--oversampling", nargs="+", choices=OVERSAMPLING, default=OVERSAMPLING)
     parser.add_argument("--no-date-test", action="store_true")
+    parser.add_argument("--later-csv", help="test on this later table instead of splitting by date")
     args = parser.parse_args()
 
     from TabNet_Model import DataLoader
 
     df = DataLoader(args.csv_path, TARGET).load()
     splits = list(cross_validation_splits(df, args.folds, args.repeats))
-    if not args.no_date_test:
+    if args.later_csv:
+        splits.append(("later", later_split(df, DataLoader(args.later_csv, TARGET).load())))
+    elif not args.no_date_test:
         splits.append(("date", date_split(df)))
     generator_params = {
         "epochs": args.generator_epochs,

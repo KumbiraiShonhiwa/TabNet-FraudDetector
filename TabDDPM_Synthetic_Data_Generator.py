@@ -1,8 +1,8 @@
 """
 TabDDPM_Synthetic_Data_Generator.py
 =======================
-Wraps the Synthyverse TabDDPMGenerator for the cleaned healthcare fraud
-dataset:
+Wraps the Synthyverse TabDDPMGenerator. Column types are inferred, so it works
+on any claims table with a FRAUD_TYPE column. On the NHIS dataset:
 
     Patient ID | AGE | GENDER | DATE OF ENCOUNTER | DATE OF DISCHARGE |
     Amount Billed | DIAGNOSIS | FRAUD_TYPE
@@ -47,7 +47,14 @@ import numpy as np
 import pandas as pd
 from scipy.stats import ks_2samp
 from sklearn.preprocessing import LabelEncoder, QuantileTransformer
+from unittest import mock
+
+import torch
 from synthyverse.generators import TabDDPMGenerator
+from synthyverse.generators.tabddpm_generator import tabddpm
+from synthyverse.generators.tabddpm_generator.gaussian_multinomial_diffsuion import (
+    GaussianMultinomialDiffusion,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,37 +66,10 @@ logger = logging.getLogger(__name__)
 # Column that TabDDPM conditions generation on
 _TARGET_COL       = "FRAUD_TYPE"
 
-# Dropped entirely before training; re-attached after generation
-_ID_COL           = "Patient ID"
+# Dropped before training; re-attached as sequential numbers after generation
+_ID_COLS          = ["Patient ID", "NPI"]
 
-# Numerical features fed directly to the diffusion model (after QT transform)
-_NUM_COLS         = ["AGE", "Amount Billed"]
-
-# Date columns – stored as days-since-reference (numerical treatment)
-_DATE_COLS        = ["DATE OF ENCOUNTER", "DATE OF DISCHARGE"]
 _DATE_FMT         = "%Y-%m-%d"
-
-# Categorical features label-encoded before training
-_CAT_COLS         = ["GENDER", "DIAGNOSIS", _TARGET_COL]
-
-# All columns passed to TabDDPMGenerator.fit()  (ID excluded)
-_TRAIN_COLS_ORDER = (
-    _NUM_COLS
-    + _DATE_COLS        # treated as numerical after ordinal encoding
-    + ["GENDER", "DIAGNOSIS", _TARGET_COL]
-)
-
-# Final output column order matches the original CSV
-_OUTPUT_COL_ORDER = [
-    _ID_COL,
-    "AGE",
-    "GENDER",
-    "DATE OF ENCOUNTER",
-    "DATE OF DISCHARGE",
-    "Amount Billed",
-    "DIAGNOSIS",
-    _TARGET_COL,
-]
 
 # GENDER normalisation map — raw values found in the dataset
 _GENDER_NORM: Dict[str, str] = {
@@ -100,6 +80,50 @@ _GENDER_NORM: Dict[str, str] = {
     "FF": "Unknown",
     "MF": "Unknown",
 }
+
+
+# ---------------------------------------------------------------------------
+# Stable TabDDPM
+# ---------------------------------------------------------------------------
+# Synthyverse feeds categories to the network as log-probabilities, so every
+# "not this category" is about -69. With dozens of categories that drowns out the
+# numeric columns, and sampling runs off to values thousands of times too large,
+# which then become the lowest or highest real value. Two changes prevent it:
+# the network sees plain probabilities (0 to 1), and each denoising step stays
+# inside the range of the training data.
+
+class _CategoriesAsProbabilities:
+    """Input hook: turn log-probabilities after the numeric columns into probabilities."""
+
+    def __init__(self, n_numeric: int) -> None:
+        self.n_numeric = n_numeric
+
+    def __call__(self, module, args):
+        x = args[0]
+        return (torch.cat([x[:, : self.n_numeric], x[:, self.n_numeric:].exp()], dim=1), *args[1:])
+
+
+class _StableDiffusion(GaussianMultinomialDiffusion):
+    bounds = None
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.denoise_fn.register_forward_pre_hook(_CategoriesAsProbabilities(self.num_numerics))
+
+    def _predict_xstart_from_eps(self, *args, **kwargs):
+        x_start = super()._predict_xstart_from_eps(*args, **kwargs)
+        return x_start if self.bounds is None else x_start.clamp(*self.bounds)
+
+
+class StableTabDDPMGenerator(TabDDPMGenerator):
+    def _fit_diffusion(self, X, cond, discrete_columns, X_val) -> None:
+        with mock.patch.object(tabddpm, "GaussianMultinomialDiffusion", _StableDiffusion):
+            super()._fit_diffusion(X, cond, discrete_columns, X_val)
+        numeric = X[[c for c in self.feature_names_out if c not in discrete_columns]]
+        self.diffusion.bounds = tuple(
+            torch.tensor(limit.to_numpy(), dtype=torch.float32, device=self.device)
+            for limit in (numeric.min(), numeric.max())
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -171,11 +195,9 @@ class SyntheticGenerator:
 
     Parameters
     ----------
-    The paper's learning rate (1.5e-4) leaves the model undertrained on this few
-    fraud rows: nearly all its samples repeat the lowest and highest real values.
-    The defaults here are Synthyverse's own, which are more realistic but
-    still repeat rows. See RESULTS.md. For the paper's settings use lr=1.5e-4, n_layers=5
-    and hidden_units=1024 (Synthyverse gives every layer the same width).
+    The defaults are Synthyverse's own. For the paper's settings use lr=1.5e-4,
+    weight_decay=1e-5, n_layers=5 and hidden_units=1024 (Synthyverse gives every
+    layer the same width).
 
     epochs       : Diffusion training epochs. Default 5000.
     scheduler    : Noise schedule — ``"linear"`` or ``"cosine"``. Default
@@ -236,9 +258,8 @@ class SyntheticGenerator:
 
         Parameters
         ----------
-        X : Raw training DataFrame.  Must contain all columns listed in
-            ``_OUTPUT_COL_ORDER`` (Patient ID, AGE, GENDER, DATE OF ENCOUNTER,
-            DATE OF DISCHARGE, Amount Billed, DIAGNOSIS, FRAUD_TYPE).
+        X : Raw training DataFrame with a FRAUD_TYPE column. Columns named DATE…
+            are dates, numeric columns are numbers, and the rest are categories.
 
         Returns
         -------
@@ -250,6 +271,7 @@ class SyntheticGenerator:
         RuntimeError : TabDDPMGenerator training failure.
         """
         self._validate(X)
+        self._infer_schema(X)
         self._n_train_rows = len(X)
 
         logger.info("fit() — %d rows", len(X))
@@ -258,7 +280,7 @@ class SyntheticGenerator:
         X_proc, discrete_features = self._preprocess(X, fit=True)
 
         # Step 2: build and train the Synthyverse model
-        self._model = TabDDPMGenerator(
+        self._model = StableTabDDPMGenerator(
             target_column=_TARGET_COL,
             epochs=self.epochs,
             lr=self.lr,
@@ -348,7 +370,7 @@ class SyntheticGenerator:
         report = QualityReport()
 
         # Numerical: KS test
-        for col in _NUM_COLS:
+        for col in self._num_cols:
             r = real[col].dropna().to_numpy(dtype=float)
             s = synthetic[col].dropna().to_numpy(dtype=float)
             if len(r) == 0 or len(s) == 0:
@@ -358,7 +380,7 @@ class SyntheticGenerator:
             report.ks_p_values[col]   = float(pval)
 
         # Categorical: coverage
-        for col in ["GENDER", "DIAGNOSIS", _TARGET_COL]:
+        for col in self._cat_cols:
             real_cats = set(real[col].dropna().unique())
             syn_cats  = set(synthetic[col].dropna().unique())
             if not real_cats:
@@ -441,18 +463,19 @@ class SyntheticGenerator:
         -------
         (processed_df, discrete_feature_names)
         """
-        df = X.drop(columns=[_ID_COL], errors="ignore").copy()
+        df = X.drop(columns=_ID_COLS, errors="ignore").copy()
 
         # ── GENDER: normalise dirty values ──────────────────────────────────
-        df["GENDER"] = (
-            df["GENDER"]
-            .astype(str)
-            .str.strip()
-            .map(lambda v: _GENDER_NORM.get(v, "Unknown"))
-        )
+        if "GENDER" in df.columns:
+            df["GENDER"] = (
+                df["GENDER"]
+                .astype(str)
+                .str.strip()
+                .map(lambda v: _GENDER_NORM.get(v, "Unknown"))
+            )
 
         # ── Date columns → ordinal (integer days since earliest date) ────────
-        for col in _DATE_COLS:
+        for col in self._date_cols:
             parsed = pd.to_datetime(df[col], format=_DATE_FMT, errors="coerce")
             if fit:
                 self._date_ref[col] = parsed.min()
@@ -464,10 +487,10 @@ class SyntheticGenerator:
             )
 
         # ── Numerical columns (AGE, Amount Billed) + date ordinals → N(0,1) ─
-        num_and_date = _NUM_COLS + _DATE_COLS
+        num_and_date = self._num_cols + self._date_cols
         for col in num_and_date:
             vals = df[col].astype(float).values.reshape(-1, 1)
-            if fit and col in _NUM_COLS:
+            if fit and col in self._num_cols:
                 known_vals = df[col].dropna()
                 self._decimals[col] = next(
                     (d for d in range(2) if (known_vals.round(d) == known_vals).all()), 2
@@ -485,7 +508,7 @@ class SyntheticGenerator:
 
         # ── Categorical columns → LabelEncoder → integer index ───────────────
         discrete_features: List[str] = []
-        for col in _CAT_COLS:
+        for col in self._cat_cols:
             series = df[col].fillna("__MISSING__").astype(str)
             if fit:
                 le = LabelEncoder()
@@ -500,7 +523,7 @@ class SyntheticGenerator:
             discrete_features.append(col)
 
         # Reorder columns consistently
-        df = df[[c for c in _TRAIN_COLS_ORDER if c in df.columns]]
+        df = df[[c for c in self._num_cols + self._date_cols + self._cat_cols if c in df.columns]]
         return df, discrete_features
 
     # -----------------------------------------------------------------------
@@ -525,7 +548,7 @@ class SyntheticGenerator:
         df = raw.copy()
 
         # ── Inverse QT: numerical + date ordinals ───────────────────────────
-        for col in _NUM_COLS + _DATE_COLS:
+        for col in self._num_cols + self._date_cols:
             if col not in df.columns:
                 continue
             vals = df[col].values.reshape(-1, 1)
@@ -533,14 +556,14 @@ class SyntheticGenerator:
 
         # ── Clip to valid ranges, at the precision of the real data ─────────
         # Extra decimals would mark a row as synthetic.
-        for col in _NUM_COLS:
+        for col in self._num_cols:
             rounded = df[col].clip(lower=0).round(self._decimals[col])
             # Some real values have more decimals, such as ages filled with the
             # mean. Give a synthetic row the exact real value, not a rounded one.
             df[col] = rounded.map(self._exact[col]).fillna(rounded)
 
         # ── Reconstruct date strings from ordinal ───────────────────────────
-        for col in _DATE_COLS:
+        for col in self._date_cols:
             if col not in df.columns:
                 continue
             days = df[col].round().astype(int).clip(lower=0)
@@ -548,7 +571,7 @@ class SyntheticGenerator:
             df[col] = (ref + pd.to_timedelta(days, unit="D")).dt.strftime(_DATE_FMT)
 
         # ── Inverse LabelEncode categorical columns ─────────────────────────
-        for col in _CAT_COLS:
+        for col in self._cat_cols:
             if col not in df.columns:
                 continue
             le      = self._le[col]
@@ -568,10 +591,11 @@ class SyntheticGenerator:
             )
 
         # ── Re-attach Patient ID ────────────────────────────────────────────
-        df[_ID_COL] = range(1, n_samples + 1)
+        if self._id_col:
+            df[self._id_col] = range(1, n_samples + 1)
 
         # ── Reorder and return ──────────────────────────────────────────────
-        df = df.reindex(columns=_OUTPUT_COL_ORDER)
+        df = df.reindex(columns=self._output_cols)
         return df.reset_index(drop=True)
 
     # -----------------------------------------------------------------------
@@ -582,12 +606,25 @@ class SyntheticGenerator:
         """Raise a descriptive ValueError for any schema mismatch."""
         if X.empty:
             raise ValueError("Training DataFrame must not be empty.")
-        required = set(_OUTPUT_COL_ORDER)
-        missing  = required - set(X.columns)
-        if missing:
-            raise ValueError(
-                f"Training DataFrame is missing required columns: {sorted(missing)}"
-            )
+        if _TARGET_COL not in X.columns:
+            raise ValueError(f"Training DataFrame is missing the {_TARGET_COL} column.")
+
+    def _infer_schema(self, X: pd.DataFrame) -> None:
+        """Sort columns into numbers, dates (named DATE…) and categories."""
+        self._output_cols = list(X.columns)
+        self._id_col = next((c for c in _ID_COLS if c in X.columns), None)
+        features = [c for c in X.columns if c not in (self._id_col, _TARGET_COL)]
+        self._date_cols = [c for c in features if c.upper().startswith("DATE")]
+        self._num_cols = [
+            c for c in features
+            if c not in self._date_cols and pd.api.types.is_numeric_dtype(X[c])
+        ]
+        self._cat_cols = [
+            c for c in features if c not in self._date_cols + self._num_cols
+        ] + [_TARGET_COL]
+        blank = [c for c in self._num_cols if X[c].isna().any()]
+        if blank:
+            raise ValueError(f"Fill missing numbers before training: {blank}")
 
     def _require_fitted(self) -> None:
         if not self._fitted or self._model is None:

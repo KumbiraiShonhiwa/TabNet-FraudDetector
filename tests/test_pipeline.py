@@ -89,3 +89,11 @@ def test_generator_keeps_exact_real_values():
     claims["AGE"] = 45.22848664688427
     synthetic = SyntheticGenerator(**FAST).fit(claims).generate(20)
     assert (synthetic["AGE"] == 45.22848664688427).all()
+
+
+def test_sampling_stays_in_range_with_many_categories():
+    # 250 diagnoses used to push almost every number to the lowest or highest value
+    claims = make_claims(300)
+    generator = SyntheticGenerator(epochs=300, n_layers=2, hidden_units=64).fit(claims)
+    ages = generator.generate(300)["AGE"]
+    assert ages.isin([claims["AGE"].min(), claims["AGE"].max()]).mean() < 0.2

@@ -57,6 +57,7 @@ TabNet Classifier → Prediction + Confidence
 ├── evaluate_model.py                      # Cross-validation and date test
 ├── synthetic_quality.py                   # KS, coverage, α-precision, β-recall, copies
 ├── restore_amounts.py                     # Repairs amounts lost in the cleaned file
+├── medicare_data.py                       # Builds the Medicare provider fraud dataset
 ├── make_sample_data.py                    # Made-up claims for trying the code
 └── tests/
 ```
@@ -69,7 +70,7 @@ Before training TabNet, the pipeline augments the dataset using **TabDDPM** from
 
 ### Why TabDDPM?
 
-Fraud cases are rare and difficult to model. TabDDPM learns the joint distribution of the dataset and generates synthetic fraud samples for training. On this dataset it helps TabNet compared with no oversampling, but it does not clearly beat SMOTE, and plain XGBoost scores higher than TabNet. See [RESULTS.md](RESULTS.md).
+Fraud cases are rare and difficult to model. TabDDPM learns the joint distribution of the dataset and generates synthetic fraud samples for training. On both datasets tested it helps TabNet compared with no oversampling, but it does not clearly beat SMOTE, and plain XGBoost scores higher than TabNet on average. See [RESULTS.md](RESULTS.md).
 
 ### Synthetic generation flow
 
@@ -106,6 +107,8 @@ To try the code without it, write a made-up file with the same columns. Its frau
 ```bash
 python make_sample_data.py sample_claims.csv
 ```
+
+A second dataset covers US Medicare providers, with labels from the government's list of providers excluded for fraud. `medicare_data.py` builds it from two public downloads: the [CMS provider billing files](https://data.cms.gov) and the [OIG exclusion list](https://oig.hhs.gov/exclusions/exclusions_list.asp). See [RESULTS.md](RESULTS.md#reproduce) for the commands.
 
 ### Run the whole pipeline
 

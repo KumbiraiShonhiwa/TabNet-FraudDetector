@@ -29,7 +29,7 @@ np.random.seed(0)
 
 # Identifiers are never model inputs. The generator numbers its rows from 1, so
 # an ID would tell the model which rows are synthetic.
-ID_COLUMNS = ["Patient ID"]
+ID_COLUMNS = ["Patient ID", "NPI"]
 
 
 # ---------------------------------------------------------------------------
